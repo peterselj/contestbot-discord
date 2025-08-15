@@ -103,9 +103,10 @@ CrossPosts:
    - Configure environment variables for production ✅
    - Set up Replit project structure ✅
    - Test bot functionality in Replit environment (pending)
-8. **Phase 8**: Replit hosting and 24/7 availability
-   - Deploy to Replit free tier
-   - Configure keep-alive mechanisms (if needed)
+8. **Phase 8**: Hosting platform research and deployment
+   - Research hosting alternatives (Replit vs Render vs Fly.io) ⏳ **IN PROGRESS**
+   - Deploy to chosen platform
+   - Configure 24/7 availability
    - Monitor bot uptime and performance
 9. **Phase 9**: Security hardening and error handling
 10. **Phase 10**: Logging and monitoring features
@@ -116,12 +117,66 @@ CrossPosts:
 - **Rate Limiting**: Discord API limits - especially important for image operations
 - **Duplicate Prevention**: Track cross-posted messages to avoid duplicates
 - **Error Recovery**: Handle cases where target forum is deleted/renamed
-- **Replit Hosting**: 
-  - Free tier limitations (CPU/memory constraints)
-  - Environment variable management for Discord token
-  - Potential sleep/wake cycles on free tier
-  - Keep-alive strategies if needed
-  - File persistence considerations (Replit storage)
+
+## Hosting Platform Research (Phase 8)
+
+### Requirements for "Set & Forget" Operation:
+- ✅ **Free tier available** - No ongoing costs
+- ✅ **24/7 uptime** - Bot responds immediately to star reactions
+- ✅ **Zero maintenance** - No manual wake-up required
+- ✅ **GitHub integration** - Easy deployment from repository
+- ✅ **Environment variables** - Secure token storage
+
+### Platform Comparison:
+
+#### 🔄 **Replit (Original Choice)**
+**Pros:**
+- Simple setup and deployment
+- Good GitHub integration
+- Built-in environment variables (Secrets)
+
+**Cons:**
+- ❌ **Annoying UI changes** - Lots of prompts for building from scratch
+- ❌ **Sleep on free tier** - May require keep-alive mechanisms
+- ❌ **Manual interaction needed** - Less "set & forget"
+
+#### 🚀 **Render.com** 
+**Pros:**
+- ✅ **True 24/7 free tier** - No sleep/wake cycles
+- ✅ **GitHub auto-deploy** - Push to GitHub = automatic deployment
+- ✅ **Zero maintenance** - Perfect "set & forget"
+- ✅ **Simple environment variables**
+- ✅ **No manual prompts** - Just works
+
+**Cons:**
+- Limited to 750 hours/month (still covers 24/7)
+- Slower cold starts (but bot stays warm)
+
+#### ✈️ **Fly.io**
+**Pros:**
+- Good GitHub integration
+- Reliable uptime
+- Docker-based (more control)
+
+**Cons:**
+- ❌ **More complex setup** - Requires Dockerfile
+- ❌ **Credit card required** - Even for free tier
+- ❌ **Less beginner-friendly**
+
+### **Recommendation: Render.com** 🏆
+**Best fit for "set & forget" Discord bot:**
+- Deploy once from GitHub ✅
+- Runs 24/7 without sleep ✅
+- Auto-redeploys on GitHub pushes ✅
+- Zero manual intervention needed ✅
+- Free tier covers our needs ✅
+
+### Updated Phase 8 Plan:
+1. **Deploy to Render.com** instead of Replit
+2. **Connect GitHub repository** for auto-deployment
+3. **Set environment variables** (Discord token, Client ID)
+4. **Test 24/7 operation** - bot should respond immediately to star reactions
+5. **Verify auto-updates** - GitHub pushes automatically deploy
 
 ## Current Bot Features (Working)
 ✅ **Star Emoji Detection**: Monitors ⭐ reactions in `#raw-submissions`

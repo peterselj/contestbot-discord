@@ -31,8 +31,8 @@ A Discord bot that automatically cross-posts approved content from a private sub
 3. Create `.env` file with your Discord bot token and client ID
 4. Run: `node index.js`
 
-### Production (Replit)
-See `REPLIT_SETUP.md` for deployment instructions.
+### Production (Render.com)
+See `RENDER_SETUP.md` for deployment instructions.
 
 ## Configuration
 
@@ -46,7 +46,7 @@ Bot settings are stored in `config.json`:
 
 - **Platform**: Discord.js v14
 - **Runtime**: Node.js
-- **Hosting**: Replit
+- **Hosting**: Render.com
 - **Config**: JSON file storage
 
 ---
