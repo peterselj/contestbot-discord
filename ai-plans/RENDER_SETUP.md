@@ -14,15 +14,17 @@
 2. Click **"Get Started for Free"**
 3. Sign up with GitHub (recommended for easy repo connection)
 
-### 2. Create New Web Service
+### 2. Create New Web Service (Free Tier Compatible)
 1. In Render dashboard, click **"New +"**
-2. Select **"Web Service"**
+2. Select **"Web Service"** 
 3. Choose **"Build and deploy from a Git repository"**
 4. Click **"Connect account"** to link your GitHub
 5. Find and select your repository: **`peterselj/contestbot-discord`**
 6. Click **"Connect"**
 
-### 3. Configure Service Settings
+*Note: Background Workers require paid plans, so we use Web Service with health check*
+
+### 3. Configure Web Service Settings
 **Basic Settings:**
 - **Name**: `contestbot-discord` (or any name you prefer)
 - **Region**: Choose closest to you (US East, Europe, etc.)
@@ -33,6 +35,8 @@
 **Build & Deploy:**
 - **Build Command**: `npm install`
 - **Start Command**: `node index.js`
+
+*The bot includes a health check server to satisfy Render's port requirements*
 
 ### 4. Set Environment Variables
 In the **Environment** section, add these variables:
@@ -47,12 +51,16 @@ In the **Environment** section, add these variables:
    - Clone your GitHub repository
    - Install dependencies (`npm install`)
    - Start your bot (`node index.js`)
-   - Provide a live URL (you won't need this for Discord bots)
+   - Bot will bind to port 3000 for health checks
 
 ### 6. Verify Deployment
 **Check the Logs:**
 - You should see: `Logged in as ContestBot#0216`
 - And: `Bot is ready! Monitoring #raw-submissions for ⭐ reactions`
+- And: `Health check server running on port 3000`
+- **No more port binding errors!** ✅
+
+**Bonus:** Visit your service URL + `/health` to see bot status!
 
 **Test the Bot:**
 - Go to your Discord server

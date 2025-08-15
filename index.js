@@ -1,10 +1,11 @@
-// Load environment variables (works locally with .env, and with Replit Secrets)
+// Load environment variables (works locally with .env, and with Render Secrets)
 if (require('fs').existsSync('.env')) {
     require('dotenv').config();
 }
 
 const { Client, GatewayIntentBits, Partials, SlashCommandBuilder, REST, Routes } = require('discord.js');
 const fs = require('fs');
+const http = require('http');
 
 // Validate required environment variables
 if (!process.env.DISCORD_TOKEN) {
@@ -106,6 +107,27 @@ client.once('ready', async () => {
     
     // Register slash commands
     await registerCommands();
+});
+
+// Health check server for Render.com web service
+const server = http.createServer((req, res) => {
+    if (req.url === '/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ 
+            status: 'healthy', 
+            bot: client.user ? client.user.tag : 'offline',
+            uptime: Math.floor(process.uptime()),
+            target: config.targetChannelName
+        }));
+    } else {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('Contest Bot is running! 🤖\n\nVisit /health for status');
+    }
+});
+
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => {
+    console.log(`Health check server running on port ${PORT}`);
 });
 
 client.on('messageReactionAdd', async (reaction, user) => {
