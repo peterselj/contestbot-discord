@@ -8,13 +8,7 @@ node_modules/
 *.log
 logs/
 
-# OS generated files
-.DS_Store
-.DS_Store?
-._*
-.Spotlight-V100
-.Trashes
-ehthumbs.db
+# Windows generated files
 Thumbs.db
 
 # IDE files
@@ -31,9 +25,3 @@ pids
 
 # Optional npm cache directory
 .npm
-
-# Optional eslint cache
-.eslintcache
-
-# Config file (contains sensitive channel names)
-# config.json

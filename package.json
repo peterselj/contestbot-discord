@@ -4,11 +4,11 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "dev": "node index.js",
+    "dev": "node index.js --inspect",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": ["discord", "bot", "contest", "cross-posting"],
-  "author": "Your Name",
+  "author": "secret.password",
   "license": "ISC",
   "description": "Discord bot for cross-posting approved content from raw submissions to monthly contest forums",
   "dependencies": {

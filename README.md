@@ -18,10 +18,11 @@ A Discord bot that automatically cross-posts approved content from a private sub
 
 ## Workflow
 
-1. Users submit content to `#raw-submissions` (private forum)
-2. Moderators review and react with ⭐ to approve posts
-3. Bot automatically cross-posts approved content to current monthly forum
-4. Admins update target forum monthly using `/set-target` command
+1. **Optional: Warm-up check**: Run `/status` command to ensure bot is awake and ready
+2. Users submit content to `#raw-submissions` (private forum)
+3. Moderators review and react with ⭐ to approve posts
+4. Bot automatically cross-posts approved content to current monthly forum
+5. Admins update target forum monthly using `/set-target` command
 
 ## Setup
 
@@ -32,7 +33,7 @@ A Discord bot that automatically cross-posts approved content from a private sub
 4. Run: `node index.js`
 
 ### Production (Render.com)
-See `RENDER_SETUP.md` for deployment instructions.
+See `ai-plans/RENDER_SETUP.md` for deployment instructions.
 
 ## Configuration
 
