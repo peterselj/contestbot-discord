@@ -62,6 +62,33 @@ In the **Environment** section, add these variables:
 
 **Bonus:** Visit your service URL + `/health` to see bot status!
 
+---
+
+## 🛠️ Troubleshooting & Maintenance
+
+### Bot Seems Unresponsive?
+**Quick Wake-Up:** Visit `https://contestbot-discord.onrender.com/health` in your browser
+- This immediately wakes up the service if it's sleeping
+- You should see JSON with bot status and uptime
+
+### Prevent Sleep (Recommended)
+**Set up UptimeRobot monitoring:**
+1. Go to [uptimerobot.com](https://uptimerobot.com) (free account)
+2. Add monitor: `https://contestbot-discord.onrender.com/health`
+3. Set interval: **5 minutes**
+4. This keeps your bot awake 24/7 automatically!
+
+### Still Having Issues?
+1. **Check Render dashboard** for deployment errors
+2. **Visit UptimeRobot** to see monitoring status
+3. **Check bot logs** in Render for error messages
+4. **Test manually** by visiting `/health` endpoint
+
+### Normal Operation Signs:
+- `/health` returns: `{"status":"healthy","bot":"ContestBot#0216",...}`
+- Render logs show: `"Bot is ready! Monitoring #raw-submissions"`
+- UptimeRobot shows green status
+
 **Test the Bot:**
 - Go to your Discord server
 - Add a ⭐ reaction to a post in `#raw-submissions`
