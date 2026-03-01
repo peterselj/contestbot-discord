@@ -20,6 +20,10 @@ if (!process.env.CLIENT_ID) {
     process.exit(1);
 }
 
+if (!process.env.RAW_SUBMISSIONS_CHANNEL_ID) {
+    console.warn('⚠️  RAW_SUBMISSIONS_CHANNEL_ID not set — /cleanup-old-threads will not work');
+}
+
 const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
@@ -81,6 +85,18 @@ const commands = [
     new SlashCommandBuilder()
         .setName('status')
         .setDescription('Show bot status and configuration'),
+
+    new SlashCommandBuilder()
+        .setName('cleanup-old-threads')
+        .setDescription('Delete threads in #raw-submissions older than N days (Admin only)')
+        .addBooleanOption(option =>
+            option.setName('dry_run')
+                .setDescription('Preview only, no deletions. Default: true')
+                .setRequired(false))
+        .addIntegerOption(option =>
+            option.setName('days_old')
+                .setDescription('Delete threads older than this many days. Default: 45')
+                .setRequired(false)),
 ];
 
 // Register slash commands
@@ -100,6 +116,66 @@ async function registerCommands() {
     }
 }
 
+// Delete threads in #raw-submissions older than daysOld days.
+// Returns a summary object. If dryRun is true, no deletions are performed.
+async function deleteOldThreads(channelId, daysOld, dryRun) {
+    const cutoff = new Date(Date.now() - daysOld * 24 * 60 * 60 * 1000);
+    const channel = await client.channels.fetch(channelId);
+    const allThreads = [];
+
+    // Fetch active threads (guild-wide, then filter to this channel)
+    const activeResult = await channel.guild.channels.fetchActiveThreads();
+    for (const thread of activeResult.threads.values()) {
+        if (thread.parentId === channelId) allThreads.push(thread);
+    }
+
+    // Fetch archived threads (paginated — may be many pages)
+    let before = undefined;
+    let hasMore = true;
+    while (hasMore) {
+        const result = await channel.threads.fetchArchived({
+            type: 'public',
+            limit: 100,
+            ...(before && { before }),
+        });
+        for (const thread of result.threads.values()) {
+            allThreads.push(thread);
+        }
+        hasMore = result.hasMore;
+        if (result.threads.size > 0) {
+            before = result.threads.last().id;
+        } else {
+            break;
+        }
+    }
+
+    const toDelete = allThreads.filter(t => t.createdAt < cutoff);
+    console.log(`Cleanup: found ${allThreads.length} total threads, ${toDelete.length} older than ${daysOld} days (cutoff: ${cutoff.toISOString()})`);
+
+    if (dryRun) {
+        return { total: allThreads.length, toDelete: toDelete.length, deleted: 0, errors: 0, dryRun: true };
+    }
+
+    let deleted = 0;
+    let errors = 0;
+    for (const thread of toDelete) {
+        try {
+            await thread.delete('Automated cleanup: older than 45 days');
+            deleted++;
+        } catch (err) {
+            console.error(`Failed to delete thread ${thread.id} ("${thread.name}"): ${err.message}`);
+            errors++;
+        }
+        if (deleted % 50 === 0 && deleted > 0) {
+            console.log(`Cleanup progress: ${deleted}/${toDelete.length} deleted...`);
+        }
+        await new Promise(resolve => setTimeout(resolve, 300)); // ~3/sec, well under rate limit
+    }
+
+    console.log(`Cleanup complete: ${deleted} deleted, ${errors} errors`);
+    return { total: allThreads.length, toDelete: toDelete.length, deleted, errors, dryRun: false };
+}
+
 client.once('ready', async () => {
     console.log(`Logged in as ${client.user.tag}`);
     console.log(`Bot is ready! Monitoring #${config.sourceChannelName} for ${config.approvalEmoji} reactions`);
@@ -107,6 +183,23 @@ client.once('ready', async () => {
     
     // Register slash commands
     await registerCommands();
+
+    // Weekly cleanup: every Sunday at 3am UTC, delete threads older than 45 days
+    if (process.env.RAW_SUBMISSIONS_CHANNEL_ID) {
+        setInterval(async () => {
+            const now = new Date();
+            if (now.getUTCDay() === 0 && now.getUTCHours() === 3 && now.getUTCMinutes() < 5) {
+                console.log('Running scheduled weekly cleanup of #raw-submissions...');
+                try {
+                    const result = await deleteOldThreads(process.env.RAW_SUBMISSIONS_CHANNEL_ID, 45, false);
+                    console.log(`Weekly cleanup done: ${result.deleted} deleted, ${result.errors} errors`);
+                } catch (err) {
+                    console.error('Weekly cleanup failed:', err);
+                }
+            }
+        }, 5 * 60 * 1000); // check every 5 minutes
+        console.log('Weekly cleanup scheduler active (runs Sundays at 3am UTC)');
+    }
 });
 
 // Health check server for Render.com web service
@@ -266,6 +359,42 @@ client.on('interactionCreate', async interaction => {
                     content: `📍 Current target forum: **#${config.targetChannelName}**`,
                     ephemeral: true 
                 });
+                break;
+
+            case 'cleanup-old-threads':
+                if (!isAdmin) {
+                    await interaction.reply({ content: '❌ This command requires administrator permissions.', ephemeral: true });
+                    return;
+                }
+
+                if (!process.env.RAW_SUBMISSIONS_CHANNEL_ID) {
+                    await interaction.reply({ content: '❌ RAW_SUBMISSIONS_CHANNEL_ID is not set in environment variables.', ephemeral: true });
+                    return;
+                }
+
+                const dryRun = interaction.options.getBoolean('dry_run') ?? true;
+                const daysOld = interaction.options.getInteger('days_old') ?? 45;
+
+                // Defer reply — this operation can take many minutes
+                await interaction.deferReply({ ephemeral: true });
+
+                try {
+                    const result = await deleteOldThreads(process.env.RAW_SUBMISSIONS_CHANNEL_ID, daysOld, dryRun);
+                    const summary = dryRun
+                        ? `🔍 **Dry run** — no deletions performed.\n\n` +
+                          `Total threads found: **${result.total}**\n` +
+                          `Threads older than ${daysOld} days: **${result.toDelete}**\n\n` +
+                          `Run with \`dry_run: False\` to delete them.`
+                        : `✅ **Cleanup complete.**\n\n` +
+                          `Total threads found: **${result.total}**\n` +
+                          `Targeted (older than ${daysOld} days): **${result.toDelete}**\n` +
+                          `Deleted: **${result.deleted}**\n` +
+                          `Errors: **${result.errors}**`;
+                    await interaction.editReply({ content: summary });
+                } catch (err) {
+                    console.error('Cleanup command error:', err);
+                    await interaction.editReply({ content: `❌ Cleanup failed: ${err.message}` });
+                }
                 break;
 
             case 'status':
