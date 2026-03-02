@@ -116,6 +116,39 @@ async function registerCommands() {
     }
 }
 
+// Automatically enforce an active thread limit for a channel.
+// If active thread count >= triggerAt, deletes the oldest threads until count reaches targetCount.
+// Only acts on active threads — archived threads don't count toward Discord's 1000-thread limit.
+async function enforceThreadLimit(channelId, triggerAt, targetCount) {
+    const channel = await client.channels.fetch(channelId);
+    const activeResult = await channel.guild.channels.fetchActiveThreads();
+    const activeThreads = [...activeResult.threads.values()]
+        .filter(t => t.parentId === channelId);
+
+    if (activeThreads.length < triggerAt) return; // under threshold, nothing to do
+
+    const toDelete = activeThreads
+        .sort((a, b) => a.createdAt - b.createdAt) // oldest first
+        .slice(0, activeThreads.length - targetCount);
+
+    console.log(`Thread enforcer: ${activeThreads.length} active >= ${triggerAt}, deleting ${toDelete.length} oldest to reach ${targetCount}`);
+
+    let deleted = 0;
+    let errors = 0;
+    for (const thread of toDelete) {
+        try {
+            await thread.delete('Automated cleanup: active thread limit enforcer');
+            deleted++;
+        } catch (err) {
+            console.error(`Failed to delete thread ${thread.id} ("${thread.name}"): ${err.message}`);
+            errors++;
+        }
+        await new Promise(resolve => setTimeout(resolve, 300));
+    }
+
+    console.log(`Thread enforcer done: ${deleted} deleted, ${errors} errors. Active now: ~${activeThreads.length - deleted}`);
+}
+
 // Delete threads in #raw-submissions older than daysOld days.
 // Returns a summary object. If dryRun is true, no deletions are performed.
 async function deleteOldThreads(channelId, daysOld, dryRun) {
@@ -184,21 +217,17 @@ client.once('ready', async () => {
     // Register slash commands
     await registerCommands();
 
-    // Weekly cleanup: every Sunday at 3am UTC, delete threads older than 45 days
+    // Automatic thread limit enforcement: check weekly.
+    // If active threads in #raw-submissions hit 750, delete oldest until count reaches 500.
     if (process.env.RAW_SUBMISSIONS_CHANNEL_ID) {
         setInterval(async () => {
-            const now = new Date();
-            if (now.getUTCDay() === 0 && now.getUTCHours() === 3 && now.getUTCMinutes() < 5) {
-                console.log('Running scheduled weekly cleanup of #raw-submissions...');
-                try {
-                    const result = await deleteOldThreads(process.env.RAW_SUBMISSIONS_CHANNEL_ID, 45, false);
-                    console.log(`Weekly cleanup done: ${result.deleted} deleted, ${result.errors} errors`);
-                } catch (err) {
-                    console.error('Weekly cleanup failed:', err);
-                }
+            try {
+                await enforceThreadLimit(process.env.RAW_SUBMISSIONS_CHANNEL_ID, 750, 500);
+            } catch (err) {
+                console.error('Thread limit enforcer error:', err);
             }
-        }, 5 * 60 * 1000); // check every 5 minutes
-        console.log('Weekly cleanup scheduler active (runs Sundays at 3am UTC)');
+        }, 7 * 24 * 60 * 60 * 1000);
+        console.log('Thread limit enforcer active (checks weekly, triggers at 750, targets 500)');
     }
 });
 

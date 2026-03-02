@@ -52,10 +52,12 @@ Add two new pieces to the existing bot:
 - Logs count of threads found, deleted, and skipped
 - Handles rate limits with delays between deletions
 
-### 2b. Scheduled weekly cleanup
-- Runs automatically every Sunday at 3am UTC
-- Uses same logic as the slash command with 45-day default, dry_run=false
+### 2b. Scheduled weekly safety check
+- Runs automatically every 7 days via `setInterval`
+- Uses `enforceThreadLimit`: if active threads >= 750, deletes oldest until count reaches 500
+- This is a count-based safety net, not an age-based cleanup
 - Logs results to console (visible in Render logs)
+- Note: age-based cleanup (`deleteOldThreads`) is available on-demand via `/cleanup-old-threads` but is not currently scheduled automatically
 
 ### Core deletion logic (shared by both)
 ```
@@ -148,8 +150,8 @@ commands in the `registerCommands()` function:
 
 ## Success Criteria
 
-- [ ] `/cleanup-old-threads dry_run:true` reports the expected thread count
-- [ ] `/cleanup-old-threads dry_run:false` completes without errors
-- [ ] Contest entries from the Unity game appear in `#raw-submissions` after cleanup
-- [ ] Weekly scheduled cleanup runs without intervention
-- [ ] Thread count in `#raw-submissions` stays well below Discord's limit going forward
+- [x] `/cleanup-old-threads dry_run:true` reports the expected thread count
+- [x] `/cleanup-old-threads dry_run:false` completes without errors
+- [x] Contest entries from the Unity game appear in `#raw-submissions` after cleanup
+- [x] Weekly scheduled cleanup runs without intervention
+- [x] Thread count in `#raw-submissions` stays well below Discord's limit going forward

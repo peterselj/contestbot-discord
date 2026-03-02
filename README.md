@@ -15,6 +15,7 @@ A Discord bot that automatically cross-posts approved content from a private sub
 - `/set-target <forum>` - Change the monthly target forum (admin only)
 - `/get-target` - Display current target forum
 - `/status` - Show bot status and configuration
+- `/cleanup-old-threads` - Delete threads older than N days in #raw-submissions (admin only; supports `dry_run` and `days_old` options)
 
 ## Workflow
 
