@@ -3,7 +3,7 @@ if (require('fs').existsSync('.env')) {
     require('dotenv').config();
 }
 
-const { Client, GatewayIntentBits, Partials, SlashCommandBuilder, REST, Routes } = require('discord.js');
+const { Client, GatewayIntentBits, Partials, SlashCommandBuilder, REST, Routes, AttachmentBuilder } = require('discord.js');
 const fs = require('fs');
 const http = require('http');
 
@@ -270,6 +270,17 @@ client.on('messageReactionAdd', async (reaction, user) => {
     if (reaction.emoji.name !== config.approvalEmoji) return;
 
     const message = reaction.message;
+
+    // Handle partial messages (needed to access author, attachments, and content)
+    if (message.partial) {
+        try {
+            await message.fetch();
+        } catch (error) {
+            console.error('Error fetching message:', error);
+            return;
+        }
+    }
+
     const sourceChannel = message.channel;
     
     // For forum channels, we need to check the parent channel name
@@ -302,24 +313,28 @@ client.on('messageReactionAdd', async (reaction, user) => {
         return;
     }
 
-    // Get the first attachment (should be an image)
+    // Get the attachment (one image per post)
     const attachment = message.attachments.first();
-    
-    // Create rich content for cross-post
-    const embedContent = {
-        embeds: [{
-            title: message.content || 'Submission',
-            description: message.content || '*No description provided*',
-            image: {
-                url: attachment.url
-            },
-            timestamp: message.createdAt
-        }]
-    };
+
+    // Download the image into memory for re-upload so it persists after the original post is deleted
+    let imageFile;
+    try {
+        const response = await fetch(attachment.url);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const buffer = Buffer.from(await response.arrayBuffer());
+        imageFile = new AttachmentBuilder(buffer, { name: attachment.name || 'image.png' });
+    } catch (error) {
+        console.error('❌ Failed to download attachment:', error);
+        await message.react('❌').catch(console.error);
+        return;
+    }
+
+    // Cross-post content: re-uploaded image + original submitter attribution
+    const crossPostContent = `Submitted by ${message.author}`;
 
     try {
         let crossPost;
-        
+
         // Check if target is a forum channel (type 15)
         if (targetChannel.type === 15) {
             // For forum channels, create a new thread/post
@@ -327,18 +342,24 @@ client.on('messageReactionAdd', async (reaction, user) => {
             const threadTitle = sourceChannel.name || 'Approved Submission';
             crossPost = await targetChannel.threads.create({
                 name: threadTitle.slice(0, 100), // Discord limits thread titles to 100 chars
-                message: embedContent
+                message: {
+                    content: crossPostContent,
+                    files: [imageFile]
+                }
             });
             console.log(`✅ Successfully cross-posted as new forum thread in #${config.targetChannelName}`);
         } else {
             // For regular text channels, send normally
-            crossPost = await targetChannel.send(embedContent);
+            crossPost = await targetChannel.send({
+                content: crossPostContent,
+                files: [imageFile]
+            });
             console.log(`✅ Successfully cross-posted message to #${config.targetChannelName}`);
         }
-        
+
         // React to original message to confirm cross-posting
         await message.react('✅');
-        
+
     } catch (error) {
         console.error('❌ Failed to cross-post message:', error);
         // React with X to indicate failure
