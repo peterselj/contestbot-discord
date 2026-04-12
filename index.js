@@ -497,8 +497,20 @@ process.on('SIGINT', () => {
     process.exit(0);
 });
 
-client.login(process.env.DISCORD_TOKEN)
+// Log a token fingerprint so we can confirm the right value is loaded
+const token = process.env.DISCORD_TOKEN;
+console.log(`🔑 Attempting login with token: ${token.slice(0, 10)}...${token.slice(-5)} (length: ${token.trim().length})`);
+
+// Kill the process if login neither resolves nor rejects within 30s (silent hang)
+const loginTimeout = setTimeout(() => {
+    console.error('❌ FATAL: Discord login timed out after 30 seconds — token may be valid in format but rejected by gateway');
+    process.exit(1);
+}, 30000);
+
+client.login(token.trim())
+    .then(() => clearTimeout(loginTimeout))
     .catch(error => {
+        clearTimeout(loginTimeout);
         console.error('❌ FATAL: Discord login failed:', error);
         process.exit(1);
     });
