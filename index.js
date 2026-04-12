@@ -497,4 +497,8 @@ process.on('SIGINT', () => {
     process.exit(0);
 });
 
-client.login(process.env.DISCORD_TOKEN);
+client.login(process.env.DISCORD_TOKEN)
+    .catch(error => {
+        console.error('❌ FATAL: Discord login failed:', error);
+        process.exit(1);
+    });
