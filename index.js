@@ -15,6 +15,7 @@ const {
 } = require('discord.js');
 const fs = require('fs');
 const http = require('http');
+const dns = require('dns').promises;
 
 // Validate required environment variables
 if (!process.env.DISCORD_TOKEN) {
@@ -564,20 +565,73 @@ process.on('SIGINT', () => {
     process.exit(0);
 });
 
+async function runDiscordPreflight(token) {
+    const trimmedToken = token.trim();
+
+    try {
+        const [discordHosts, gatewayHosts] = await Promise.all([
+            dns.lookup('discord.com', { all: true }),
+            dns.lookup('gateway.discord.gg', { all: true })
+        ]);
+
+        console.log('Discord DNS lookup ok:', {
+            discord: discordHosts.map(host => `${host.address}/${host.family}`),
+            gateway: gatewayHosts.map(host => `${host.address}/${host.family}`)
+        });
+    } catch (error) {
+        console.error('Discord DNS lookup failed:', error);
+    }
+
+    try {
+        const response = await fetch('https://discord.com/api/v10/gateway/bot', {
+            headers: {
+                Authorization: `Bot ${trimmedToken}`,
+                'User-Agent': 'ContestBot/1.0'
+            },
+            signal: AbortSignal.timeout(15000)
+        });
+
+        if (!response.ok) {
+            const body = await response.text();
+            console.error(`Discord REST preflight failed with HTTP ${response.status}: ${body.slice(0, 300)}`);
+            return false;
+        }
+
+        const gateway = await response.json();
+        console.log('Discord REST preflight ok:', {
+            url: gateway.url,
+            shards: gateway.shards,
+            sessionsRemaining: gateway.session_start_limit?.remaining,
+            sessionResetAfterMs: gateway.session_start_limit?.reset_after
+        });
+        return true;
+    } catch (error) {
+        console.error('Discord REST preflight request failed:', error);
+        return false;
+    }
+}
+
 // Log a token fingerprint so we can confirm the right value is loaded
 const token = process.env.DISCORD_TOKEN;
 console.log(`🔑 Attempting login with token: ${token.slice(0, 10)}...${token.slice(-5)} (length: ${token.trim().length})`);
 
-// Kill the process if login neither resolves nor rejects within 30s (silent hang)
+// Log if gateway login is still pending after 30s, but don't crash the process.
+// Render was restart-looping on transient or slow gateway handshakes.
 const loginTimeout = setTimeout(() => {
-    console.error('❌ FATAL: Discord login timed out after 30 seconds — token may be valid in format but rejected by gateway');
-    process.exit(1);
+    console.error('⚠️ Discord login is still pending after 30 seconds. The token may be invalid, a required intent may be disabled, or Render may be having trouble reaching the Discord gateway.');
 }, 30000);
 
-client.login(token.trim())
-    .then(() => clearTimeout(loginTimeout))
-    .catch(error => {
-        clearTimeout(loginTimeout);
-        console.error('❌ FATAL: Discord login failed:', error);
-        process.exit(1);
-    });
+(async () => {
+    const preflightOk = await runDiscordPreflight(token);
+    if (!preflightOk) {
+        console.error('Proceeding to gateway login after failed REST preflight so we can capture additional diagnostics.');
+    }
+
+    client.login(token.trim())
+        .then(() => clearTimeout(loginTimeout))
+        .catch(error => {
+            clearTimeout(loginTimeout);
+            console.error('❌ FATAL: Discord login failed:', error);
+            process.exit(1);
+        });
+})();
