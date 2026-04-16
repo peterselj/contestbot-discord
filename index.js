@@ -3,7 +3,16 @@ if (require('fs').existsSync('.env')) {
     require('dotenv').config();
 }
 
-const { Client, GatewayIntentBits, Partials, SlashCommandBuilder, REST, Routes, AttachmentBuilder } = require('discord.js');
+const {
+    Client,
+    GatewayIntentBits,
+    Partials,
+    SlashCommandBuilder,
+    REST,
+    Routes,
+    AttachmentBuilder,
+    PermissionFlagsBits
+} = require('discord.js');
 const fs = require('fs');
 const http = require('http');
 
@@ -67,6 +76,13 @@ function saveConfig(newConfig) {
 }
 
 let config = loadConfig();
+const diagnostics = {
+    readyAt: null,
+    lastDisconnectAt: null,
+    lastDisconnectCode: null,
+    lastResumeAt: null,
+    lastInteractionAt: null
+};
 
 // Slash commands
 const commands = [
@@ -210,6 +226,7 @@ async function deleteOldThreads(channelId, daysOld, dryRun) {
 }
 
 client.once('ready', async () => {
+    diagnostics.readyAt = new Date().toISOString();
     console.log(`Logged in as ${client.user.tag}`);
     console.log(`Bot is ready! Monitoring #${config.sourceChannelName} for ${config.approvalEmoji} reactions`);
     console.log(`Target channel: #${config.targetChannelName}`);
@@ -233,13 +250,29 @@ client.once('ready', async () => {
 
 // Health check server for Render.com web service
 const server = http.createServer((req, res) => {
+    const looksLikeDiscordInteractionRequest = Boolean(
+        req.headers['x-signature-ed25519'] && req.headers['x-signature-timestamp']
+    );
+
+    if (looksLikeDiscordInteractionRequest) {
+        console.error('Received an HTTP interaction request from Discord. This bot expects interactions over the gateway, so an Interactions Endpoint URL may be configured in the Discord Developer Portal.');
+        res.writeHead(501, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+            error: 'HTTP interactions are not enabled in this app. Clear the Interactions Endpoint URL or add webhook handling.'
+        }));
+        return;
+    }
+
     if (req.url === '/health') {
+        const discordReady = client.isReady();
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ 
-            status: 'healthy', 
-            bot: client.user ? client.user.tag : 'offline',
+        res.end(JSON.stringify({
+            status: discordReady ? 'healthy' : 'degraded',
+            bot: discordReady && client.user ? client.user.tag : 'offline',
+            discordReady,
             uptime: Math.floor(process.uptime()),
-            target: config.targetChannelName
+            target: config.targetChannelName,
+            diagnostics
         }));
     } else {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -373,11 +406,15 @@ client.on('interactionCreate', async interaction => {
 
     const { commandName, user } = interaction;
 
-    // Admin check for admin-only commands
-    const isAdmin = config.adminUserIds.includes(user.id) || 
-                   interaction.member?.permissions?.has('Administrator');
-
     try {
+        diagnostics.lastInteractionAt = new Date().toISOString();
+        console.log(`Received /${commandName} from ${user.tag} in guild ${interaction.guildId ?? 'DM'}`);
+
+        // Use memberPermissions rather than interaction.member.permissions:
+        // in uncached guild interactions, interaction.member can be a raw API object.
+        const isAdmin = config.adminUserIds.includes(user.id) ||
+            interaction.memberPermissions?.has(PermissionFlagsBits.Administrator);
+
         switch (commandName) {
             case 'set-target':
                 if (!isAdmin) {
@@ -476,14 +513,44 @@ client.on('interactionCreate', async interaction => {
                 await interaction.reply({ content: '❌ Unknown command.', ephemeral: true });
         }
     } catch (error) {
-        console.error('Error handling command:', error);
-        await interaction.reply({ content: '❌ An error occurred while processing the command.', ephemeral: true });
+        console.error(`Error handling /${commandName}:`, error);
+
+        if (interaction.deferred) {
+            await interaction.editReply({ content: '❌ An error occurred while processing the command.' }).catch(console.error);
+        } else if (interaction.replied) {
+            await interaction.followUp({ content: '❌ An error occurred while processing the command.', ephemeral: true }).catch(console.error);
+        } else {
+            await interaction.reply({ content: '❌ An error occurred while processing the command.', ephemeral: true }).catch(console.error);
+        }
     }
 });
 
 // Error handling
 client.on('error', error => {
     console.error('Discord client error:', error);
+});
+
+client.on('warn', warning => {
+    console.warn('Discord client warning:', warning);
+});
+
+client.on('shardDisconnect', (event, shardId) => {
+    diagnostics.lastDisconnectAt = new Date().toISOString();
+    diagnostics.lastDisconnectCode = event.code ?? null;
+    console.error(`Discord shard ${shardId} disconnected (code: ${event.code ?? 'unknown'})`);
+});
+
+client.on('shardError', (error, shardId) => {
+    console.error(`Discord shard ${shardId} error:`, error);
+});
+
+client.on('shardReconnecting', shardId => {
+    console.warn(`Discord shard ${shardId} reconnecting...`);
+});
+
+client.on('shardResume', (shardId, replayedEvents) => {
+    diagnostics.lastResumeAt = new Date().toISOString();
+    console.log(`Discord shard ${shardId} resumed, replayed ${replayedEvents} events`);
 });
 
 process.on('unhandledRejection', error => {
