@@ -583,6 +583,34 @@ async function runDiscordPreflight(token) {
     }
 
     try {
+        const gatewayResponse = await fetch('https://discord.com/api/v10/gateway', {
+            headers: {
+                'User-Agent': 'ContestBot/1.0'
+            },
+            signal: AbortSignal.timeout(15000)
+        });
+
+        console.log('Discord unauthenticated gateway preflight:', {
+            status: gatewayResponse.status,
+            contentType: gatewayResponse.headers.get('content-type'),
+            server: gatewayResponse.headers.get('server'),
+            retryAfter: gatewayResponse.headers.get('retry-after'),
+            rateLimitScope: gatewayResponse.headers.get('x-ratelimit-scope'),
+            cfRay: gatewayResponse.headers.get('cf-ray')
+        });
+
+        if (gatewayResponse.ok) {
+            const gatewayInfo = await gatewayResponse.json();
+            console.log('Discord gateway URL preflight ok:', gatewayInfo);
+        } else {
+            const body = await gatewayResponse.text();
+            console.error(`Discord unauthenticated gateway preflight failed with HTTP ${gatewayResponse.status}: ${body.slice(0, 300)}`);
+        }
+    } catch (error) {
+        console.error('Discord unauthenticated gateway preflight request failed:', error);
+    }
+
+    try {
         const response = await fetch('https://discord.com/api/v10/gateway/bot', {
             headers: {
                 Authorization: `Bot ${trimmedToken}`,
@@ -593,6 +621,14 @@ async function runDiscordPreflight(token) {
 
         if (!response.ok) {
             const body = await response.text();
+            console.error('Discord REST preflight headers:', {
+                contentType: response.headers.get('content-type'),
+                server: response.headers.get('server'),
+                retryAfter: response.headers.get('retry-after'),
+                rateLimitScope: response.headers.get('x-ratelimit-scope'),
+                rateLimitGlobal: response.headers.get('x-ratelimit-global'),
+                cfRay: response.headers.get('cf-ray')
+            });
             console.error(`Discord REST preflight failed with HTTP ${response.status}: ${body.slice(0, 300)}`);
             return false;
         }
