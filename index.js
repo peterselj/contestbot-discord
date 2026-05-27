@@ -77,6 +77,10 @@ function saveConfig(newConfig) {
 }
 
 let config = loadConfig();
+if (!Object.prototype.hasOwnProperty.call(config, 'targetChannelId')) {
+    config.targetChannelId = null;
+}
+
 const diagnostics = {
     readyAt: null,
     lastDisconnectAt: null,
@@ -84,6 +88,87 @@ const diagnostics = {
     lastResumeAt: null,
     lastInteractionAt: null
 };
+
+const processingMessageIds = new Set();
+const successfulCrossPosts = new Set();
+
+const RETRYABLE_DISCORD_ERROR_CODES = new Set([
+    0,
+    500,
+    502,
+    503,
+    504,
+    10008,
+    50013,
+    20028,
+    20029,
+]);
+
+function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) return 'unknown size';
+    if (bytes < 1024) return `${bytes} B`;
+    const kb = bytes / 1024;
+    if (kb < 1024) return `${kb.toFixed(1)} KB`;
+    const mb = kb / 1024;
+    return `${mb.toFixed(2)} MB`;
+}
+
+function isRetryableError(error) {
+    const status = error?.status ?? error?.rawError?.status;
+    const code = error?.code ?? error?.rawError?.code;
+    if (status === 429 || status >= 500) return true;
+    if (RETRYABLE_DISCORD_ERROR_CODES.has(code)) return true;
+
+    const message = String(error?.message || '').toLowerCase();
+    return (
+        message.includes('rate limited') ||
+        message.includes('timed out') ||
+        message.includes('timeout') ||
+        message.includes('econnreset') ||
+        message.includes('network')
+    );
+}
+
+async function withRetries(fn, label, attempts = 3) {
+    let lastError;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+        try {
+            return await fn();
+        } catch (error) {
+            lastError = error;
+            const retryable = isRetryableError(error);
+            console.error(`❌ ${label} failed (attempt ${attempt}/${attempts})`, {
+                message: error?.message,
+                code: error?.code,
+                status: error?.status,
+                retryable,
+            });
+
+            if (!retryable || attempt === attempts) break;
+
+            const backoffMs = 800 * attempt;
+            console.warn(`⏳ Retrying ${label} in ${backoffMs}ms...`);
+            await sleep(backoffMs);
+        }
+    }
+
+    throw lastError;
+}
+
+async function resolveTargetChannel(guildId) {
+    if (config.targetChannelId) {
+        const byId = await client.channels.fetch(config.targetChannelId).catch(() => null);
+        if (byId && byId.guild?.id === guildId) return byId;
+    }
+
+    return client.channels.cache.find(
+        ch => ch.name === config.targetChannelName && ch.guild.id === guildId
+    ) ?? null;
+}
 
 // Slash commands
 const commands = [
@@ -328,75 +413,114 @@ client.on('messageReactionAdd', async (reaction, user) => {
         return;
     }
 
-    // Find target channel in the same guild
-    const targetChannel = client.channels.cache.find(
-        ch => ch.name === config.targetChannelName && ch.guild.id === message.guild.id
-    );
-
-    console.log(`Looking for target channel: "${config.targetChannelName}"`);
-    console.log(`Target channel found:`, targetChannel ? `Yes - ${targetChannel.name} (${targetChannel.type})` : 'No');
-
-    if (!targetChannel) {
-        console.error(`Target channel #${config.targetChannelName} not found!`);
+    if (successfulCrossPosts.has(message.id)) {
+        console.log(`Message ${message.id} already cross-posted; ignoring duplicate approval.`);
         return;
     }
 
-    // Only cross-post messages with attachments (images)
-    if (!message.attachments.size) {
-        console.log('Message has no attachments, skipping cross-post');
+    if (processingMessageIds.has(message.id)) {
+        console.log(`Message ${message.id} is already being processed; ignoring duplicate approval event.`);
         return;
     }
-
-    // Get the attachment (one image per post)
-    const attachment = message.attachments.first();
-
-    // Download the image into memory for re-upload so it persists after the original post is deleted
-    let imageFile;
-    try {
-        const response = await fetch(attachment.url);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const buffer = Buffer.from(await response.arrayBuffer());
-        imageFile = new AttachmentBuilder(buffer, { name: attachment.name || 'image.png' });
-    } catch (error) {
-        console.error('❌ Failed to download attachment:', error);
-        await message.react('❌').catch(console.error);
-        return;
-    }
-
-    // Cross-post content: re-uploaded image + original submitter attribution
-    const crossPostContent = `Submitted by ${message.author}`;
+    processingMessageIds.add(message.id);
 
     try {
-        let crossPost;
+        // Clear stale status markers so re-approval attempts are visibly fresh.
+        const previousFailReaction = message.reactions.cache.get('❌');
+        if (previousFailReaction?.me) {
+            await previousFailReaction.users.remove(client.user.id).catch(console.error);
+        }
+        const previousSuccessReaction = message.reactions.cache.get('✅');
+        if (previousSuccessReaction?.me) {
+            await previousSuccessReaction.users.remove(client.user.id).catch(console.error);
+        }
 
-        if (targetChannel.type === ChannelType.GuildForum) {
-            // For forum channels, create a new thread/post
-            // Use the original forum post title (thread name) as the new thread title
-            const threadTitle = sourceChannel.name || 'Approved Submission';
-            crossPost = await targetChannel.threads.create({
-                name: threadTitle.slice(0, 100), // Discord limits thread titles to 100 chars
-                message: {
+        // Find target channel in the same guild
+        const targetChannel = await resolveTargetChannel(message.guild.id);
+
+        console.log(`Looking for target channel: "${config.targetChannelName}" (${config.targetChannelId ?? 'no-id-set'})`);
+        console.log(`Target channel found:`, targetChannel ? `Yes - ${targetChannel.name} (${targetChannel.type})` : 'No');
+
+        if (!targetChannel) {
+            console.error(`Target channel #${config.targetChannelName} not found!`);
+            return;
+        }
+
+        // Only cross-post messages with attachments (images)
+        if (!message.attachments.size) {
+            console.log('Message has no attachments, skipping cross-post');
+            return;
+        }
+
+        // Get the attachment (one image per post)
+        const attachment = message.attachments.first();
+        console.log(`Processing attachment for message ${message.id}:`, {
+            name: attachment.name,
+            contentType: attachment.contentType,
+            sizeBytes: attachment.size,
+            sizeHuman: formatBytes(attachment.size),
+            width: attachment.width,
+            height: attachment.height,
+            url: attachment.url,
+        });
+
+        // Download the image into memory for re-upload so it persists after the original post is deleted
+        const imageFile = await withRetries(async () => {
+            const response = await fetch(attachment.url);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const buffer = Buffer.from(await response.arrayBuffer());
+            return new AttachmentBuilder(buffer, { name: attachment.name || 'image.png' });
+        }, `attachment download for message ${message.id}`);
+
+        // Cross-post content: re-uploaded image + original submitter attribution
+        const crossPostContent = `Submitted by ${message.author}`;
+
+        await withRetries(async () => {
+            if (targetChannel.type === ChannelType.GuildForum) {
+                // For forum channels, create a new thread/post
+                // Use the original forum post title (thread name) as the new thread title
+                const threadTitle = sourceChannel.name || 'Approved Submission';
+                await targetChannel.threads.create({
+                    name: threadTitle.slice(0, 100), // Discord limits thread titles to 100 chars
+                    message: {
+                        content: crossPostContent,
+                        files: [imageFile]
+                    }
+                });
+                console.log(`✅ Successfully cross-posted as new forum thread in #${config.targetChannelName}`);
+            } else {
+                // For regular text channels, send normally
+                await targetChannel.send({
                     content: crossPostContent,
                     files: [imageFile]
-                }
-            });
-            console.log(`✅ Successfully cross-posted as new forum thread in #${config.targetChannelName}`);
-        } else {
-            // For regular text channels, send normally
-            crossPost = await targetChannel.send({
-                content: crossPostContent,
-                files: [imageFile]
-            });
-            console.log(`✅ Successfully cross-posted message to #${config.targetChannelName}`);
-        }
+                });
+                console.log(`✅ Successfully cross-posted message to #${config.targetChannelName}`);
+            }
+        }, `cross-post create for message ${message.id}`);
+
+        successfulCrossPosts.add(message.id);
 
         // React to original message to confirm cross-posting
         await message.react('✅');
 
     } catch (error) {
-        console.error('❌ Failed to cross-post message:', error);
+        console.error('❌ Failed to cross-post message:', {
+            messageId: message.id,
+            errorMessage: error?.message,
+            errorCode: error?.code,
+            errorStatus: error?.status,
+            attachmentSize: attachment?.size,
+            attachmentSizeHuman: formatBytes(attachment?.size),
+        });
+
+        if (error?.code === 40005 || String(error?.message || '').toLowerCase().includes('request entity too large')) {
+            console.error(`Attachment appears too large for bot upload limits (${formatBytes(attachment?.size)}).`);
+        }
+
         // React with X to indicate failure
         await message.react('❌').catch(console.error);
+    } finally {
+        processingMessageIds.delete(message.id);
     }
 });
 
@@ -430,6 +554,7 @@ client.on('interactionCreate', async interaction => {
                 }
 
                 config.targetChannelName = targetChannel.name;
+                config.targetChannelId = targetChannel.id;
                 if (saveConfig(config)) {
                     await interaction.reply({ 
                         content: `✅ Target forum updated to **#${targetChannel.name}**`,
@@ -443,7 +568,7 @@ client.on('interactionCreate', async interaction => {
 
             case 'get-target':
                 await interaction.reply({ 
-                    content: `📍 Current target forum: **#${config.targetChannelName}**`,
+                    content: `📍 Current target forum: **#${config.targetChannelName}** (${config.targetChannelId ? `<#${config.targetChannelId}>` : 'ID not set'})`,
                     ephemeral: true 
                 });
                 break;
@@ -495,7 +620,7 @@ client.on('interactionCreate', async interaction => {
                     title: '🤖 Contest Bot Status',
                     fields: [
                         { name: '📥 Source Forum', value: `#${config.sourceChannelName}`, inline: true },
-                        { name: '📤 Target Forum', value: `#${config.targetChannelName}`, inline: true },
+                        { name: '📤 Target Forum', value: `#${config.targetChannelName}\n${config.targetChannelId ? `<#${config.targetChannelId}>` : 'ID not set'}`, inline: true },
                         { name: '⭐ Approval Emoji', value: config.approvalEmoji, inline: true },
                         { name: '🔧 Bot Status', value: '✅ Online and Monitoring', inline: true },
                         { name: '⏱️ Uptime', value: uptimeStr, inline: true },
