@@ -51,6 +51,43 @@ Bot settings are stored in `config.json`:
 - **Hosting**: Render.com
 - **Config**: JSON file storage
 
+## Reaction Emoji Reference
+
+After a moderator reacts with ⭐, the bot responds with one of these:
+
+| Reaction | Meaning |
+|----------|---------|
+| ✅ | Cross-post succeeded — the post is now live in the target forum |
+| ❌ | Cross-post failed — see troubleshooting below |
+| ⚠️ | Attachment could not be retrieved — see troubleshooting below |
+
+## Troubleshooting
+
+### ⚠️ Yellow triangle on a post
+The bot re-fetched the message from Discord but found no attachment on it. This typically means:
+- The original submission was edited to remove its image, or the message was deleted and re-posted without one.
+- Less commonly, a transient Discord API hiccup returned an empty attachment list.
+
+**Steps:**
+1. Open the original post in `#raw-submissions` and confirm the image is still there.
+2. If the image is present, remove your ⭐ reaction and re-add it to trigger another attempt.
+3. If the retry also gets ⚠️, right-click the image in the post → Save, then manually create a thread in the target forum and upload the image yourself. No need to involve the submitter — the image is right there.
+
+### ❌ Red X on a post
+The bot retrieved the attachment but failed while downloading or uploading it. Common causes:
+
+**File too large** — Discord's bot upload limit is 8 MB (25 MB on Nitro servers). If the image exceeds this, the bot cannot re-upload it.
+- Ask the submitter to compress or resize the image and re-submit.
+
+**Expired CDN URL / HTTP 404** — Old posts (more than a few hours) have signed CDN URLs that expire. The re-fetch logic introduced in June 2026 should prevent this, but if you still see it:
+1. Remove your ⭐ reaction and re-add it — the re-fetch will grab a fresh URL.
+2. If it fails repeatedly, check the Render.com logs for the HTTP status code.
+
+**Permission / API error** — The bot may have lost access to the target forum, or the target forum was deleted/renamed.
+- Run `/get-target` to confirm the target forum is set correctly.
+- Run `/status` to check the bot is connected and the target channel resolves.
+- If the target changed, run `/set-target` to update it.
+
 ---
 
 *Private project for internal use*
