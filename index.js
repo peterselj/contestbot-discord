@@ -424,6 +424,8 @@ client.on('messageReactionAdd', async (reaction, user) => {
     }
     processingMessageIds.add(message.id);
 
+    let attachment; // declared here so the catch block can reference it
+
     try {
         // Clear stale status markers so re-approval attempts are visibly fresh.
         const previousFailReaction = message.reactions.cache.get('❌');
@@ -452,8 +454,15 @@ client.on('messageReactionAdd', async (reaction, user) => {
             return;
         }
 
-        // Get the attachment (one image per post)
-        const attachment = message.attachments.first();
+        // Re-fetch the message to get a fresh CDN URL — Discord signed URLs expire after a few hours,
+        // so older posts fail with HTTP 404 if we use the URL from the cached message object.
+        const freshMessage = await message.channel.messages.fetch(message.id);
+        attachment = freshMessage.attachments.first();
+        if (!attachment) {
+            console.log(`⚠️ Skipping — could not retrieve attachment for message ${message.id} after re-fetch`);
+            await message.react('⚠️').catch(console.error);
+            return;
+        }
         console.log(`Processing attachment for message ${message.id}:`, {
             name: attachment.name,
             contentType: attachment.contentType,
