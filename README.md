@@ -8,7 +8,7 @@ A Discord bot that automatically cross-posts approved content from a private sub
 - 🔄 **Auto Cross-Posting**: Automatically creates new forum threads in target channels
 - 🎛️ **Admin Commands**: Easy monthly target forum switching via Discord commands
 - 🔒 **Security**: Protects private submission content from unauthorized access
-- 📱 **Rich Embeds**: Clean, formatted cross-posts with original titles and images
+- 📱 **Image Re-Uploads**: Cross-posts own a fresh copy of each approved image
 
 ## Commands
 
@@ -79,9 +79,9 @@ The bot retrieved the attachment but failed while downloading or uploading it. C
 **File too large** — Discord's bot upload limit is 8 MB (25 MB on Nitro servers). If the image exceeds this, the bot cannot re-upload it.
 - Ask the submitter to compress or resize the image and re-submit.
 
-**Expired CDN URL / HTTP 404** — Old posts (more than a few hours) have signed CDN URLs that expire. The re-fetch logic introduced in June 2026 should prevent this, but if you still see it:
-1. Remove your ⭐ reaction and re-add it — the re-fetch will grab a fresh URL.
-2. If it fails repeatedly, check the Render.com logs for the HTTP status code.
+**Expired CDN URL / HTTP 404** — Old posts can have signed CDN URLs that expire. The bot now forces a fresh Discord message fetch on each download attempt, tries both Discord's attachment URL and proxy URL, and treats CDN 404s as retryable.
+- If it fails repeatedly, check the Render.com logs for `Attachment fetch via url failed` and `Attachment fetch via proxyURL failed`.
+- If both URLs return 404 across all retries, Discord may no longer be serving that attachment to the bot. Right-click the image in the original post, save it, and manually create the target forum thread.
 
 **Permission / API error** — The bot may have lost access to the target forum, or the target forum was deleted/renamed.
 - Run `/get-target` to confirm the target forum is set correctly.

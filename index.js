@@ -86,11 +86,16 @@ const diagnostics = {
     lastDisconnectAt: null,
     lastDisconnectCode: null,
     lastResumeAt: null,
-    lastInteractionAt: null
+    lastInteractionAt: null,
+    disconnectCount: 0,
+    reconnectCount: 0,
+    resumeCount: 0,
+    replayedEventCount: 0
 };
 
 const processingMessageIds = new Set();
 const successfulCrossPosts = new Set();
+const gatewayLogState = new Map();
 
 const RETRYABLE_DISCORD_ERROR_CODES = new Set([
     0,
@@ -117,9 +122,25 @@ function formatBytes(bytes) {
     return `${mb.toFixed(2)} MB`;
 }
 
+function logGatewayEvent(key, logFn, message, details = {}) {
+    const now = Date.now();
+    const state = gatewayLogState.get(key) ?? { lastLoggedAt: 0, suppressed: 0 };
+    const shouldLog = now - state.lastLoggedAt > 5 * 60 * 1000;
+
+    if (shouldLog) {
+        const suppressedText = state.suppressed ? ` (${state.suppressed} similar events suppressed)` : '';
+        logFn(`${message}${suppressedText}`, details);
+        gatewayLogState.set(key, { lastLoggedAt: now, suppressed: 0 });
+    } else {
+        state.suppressed += 1;
+        gatewayLogState.set(key, state);
+    }
+}
+
 function isRetryableError(error) {
     const status = error?.status ?? error?.rawError?.status;
     const code = error?.code ?? error?.rawError?.code;
+    if (error?.retryable === true) return true;
     if (status === 429 || status >= 500) return true;
     if (RETRYABLE_DISCORD_ERROR_CODES.has(code)) return true;
 
@@ -157,6 +178,67 @@ async function withRetries(fn, label, attempts = 3) {
     }
 
     throw lastError;
+}
+
+async function fetchFreshAttachment(message) {
+    // Force a REST fetch instead of trusting the gateway/cached attachment object.
+    const freshMessage = await message.channel.messages.fetch({ message: message.id, cache: false, force: true });
+    return freshMessage.attachments.first() ?? null;
+}
+
+async function fetchAttachmentUrl(url) {
+    const response = await fetch(url);
+    if (!response.ok) {
+        const error = new Error(`HTTP ${response.status}`);
+        error.status = response.status;
+        error.retryable = response.status === 404 || response.status === 429 || response.status >= 500;
+        throw error;
+    }
+
+    return Buffer.from(await response.arrayBuffer());
+}
+
+async function downloadFreshAttachment(message) {
+    let latestAttachment = null;
+
+    const imageFile = await withRetries(async () => {
+        latestAttachment = await fetchFreshAttachment(message);
+        if (!latestAttachment) {
+            const error = new Error('Attachment missing after message re-fetch');
+            error.code = 'ATTACHMENT_MISSING';
+            error.retryable = true;
+            throw error;
+        }
+
+        const urlsToTry = [
+            { label: 'url', url: latestAttachment.url },
+            { label: 'proxyURL', url: latestAttachment.proxyURL },
+        ].filter(item => item.url);
+
+        let lastError;
+        for (const item of urlsToTry) {
+            try {
+                const buffer = await fetchAttachmentUrl(item.url);
+                console.log(`Downloaded attachment via ${item.label} for message ${message.id}`, {
+                    name: latestAttachment.name,
+                    sizeBytes: latestAttachment.size,
+                    sizeHuman: formatBytes(latestAttachment.size),
+                });
+                return new AttachmentBuilder(buffer, { name: latestAttachment.name || 'image.png' });
+            } catch (error) {
+                lastError = error;
+                console.warn(`Attachment fetch via ${item.label} failed for message ${message.id}`, {
+                    message: error?.message,
+                    status: error?.status,
+                    retryable: error?.retryable,
+                });
+            }
+        }
+
+        throw lastError;
+    }, `attachment download for message ${message.id}`, 4);
+
+    return { attachment: latestAttachment, imageFile };
 }
 
 async function resolveTargetChannel(guildId) {
@@ -454,15 +536,8 @@ client.on('messageReactionAdd', async (reaction, user) => {
             return;
         }
 
-        // Re-fetch the message to get a fresh CDN URL — Discord signed URLs expire after a few hours,
-        // so older posts fail with HTTP 404 if we use the URL from the cached message object.
-        const freshMessage = await message.channel.messages.fetch(message.id);
-        attachment = freshMessage.attachments.first();
-        if (!attachment) {
-            console.log(`⚠️ Skipping — could not retrieve attachment for message ${message.id} after re-fetch`);
-            await message.react('⚠️').catch(console.error);
-            return;
-        }
+        const downloaded = await downloadFreshAttachment(message);
+        attachment = downloaded.attachment;
         console.log(`Processing attachment for message ${message.id}:`, {
             name: attachment.name,
             contentType: attachment.contentType,
@@ -470,16 +545,11 @@ client.on('messageReactionAdd', async (reaction, user) => {
             sizeHuman: formatBytes(attachment.size),
             width: attachment.width,
             height: attachment.height,
-            url: attachment.url,
+            hasProxyURL: Boolean(attachment.proxyURL),
         });
 
-        // Download the image into memory for re-upload so it persists after the original post is deleted
-        const imageFile = await withRetries(async () => {
-            const response = await fetch(attachment.url);
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const buffer = Buffer.from(await response.arrayBuffer());
-            return new AttachmentBuilder(buffer, { name: attachment.name || 'image.png' });
-        }, `attachment download for message ${message.id}`);
+        // Re-upload the image so it persists after the original post is deleted.
+        const imageFile = downloaded.imageFile;
 
         // Cross-post content: re-uploaded image + original submitter attribution
         const crossPostContent = `Submitted by ${message.author}`;
@@ -526,8 +596,12 @@ client.on('messageReactionAdd', async (reaction, user) => {
             console.error(`Attachment appears too large for bot upload limits (${formatBytes(attachment?.size)}).`);
         }
 
-        // React with X to indicate failure
-        await message.react('❌').catch(console.error);
+        if (error?.code === 'ATTACHMENT_MISSING') {
+            await message.react('⚠️').catch(console.error);
+        } else {
+            // React with X to indicate failure
+            await message.react('❌').catch(console.error);
+        }
     } finally {
         processingMessageIds.delete(message.id);
     }
@@ -671,7 +745,13 @@ client.on('warn', warning => {
 client.on('shardDisconnect', (event, shardId) => {
     diagnostics.lastDisconnectAt = new Date().toISOString();
     diagnostics.lastDisconnectCode = event.code ?? null;
-    console.error(`Discord shard ${shardId} disconnected (code: ${event.code ?? 'unknown'})`);
+    diagnostics.disconnectCount += 1;
+    logGatewayEvent(
+        `disconnect:${shardId}:${event.code ?? 'unknown'}`,
+        console.error,
+        `Discord shard ${shardId} disconnected`,
+        { code: event.code ?? 'unknown', disconnectCount: diagnostics.disconnectCount }
+    );
 });
 
 client.on('shardError', (error, shardId) => {
@@ -679,12 +759,25 @@ client.on('shardError', (error, shardId) => {
 });
 
 client.on('shardReconnecting', shardId => {
-    console.warn(`Discord shard ${shardId} reconnecting...`);
+    diagnostics.reconnectCount += 1;
+    logGatewayEvent(
+        `reconnecting:${shardId}`,
+        console.warn,
+        `Discord shard ${shardId} reconnecting...`,
+        { reconnectCount: diagnostics.reconnectCount }
+    );
 });
 
 client.on('shardResume', (shardId, replayedEvents) => {
     diagnostics.lastResumeAt = new Date().toISOString();
-    console.log(`Discord shard ${shardId} resumed, replayed ${replayedEvents} events`);
+    diagnostics.resumeCount += 1;
+    diagnostics.replayedEventCount += replayedEvents;
+    logGatewayEvent(
+        `resume:${shardId}`,
+        console.log,
+        `Discord shard ${shardId} resumed`,
+        { replayedEvents, resumeCount: diagnostics.resumeCount, replayedEventCount: diagnostics.replayedEventCount }
+    );
 });
 
 process.on('unhandledRejection', error => {
