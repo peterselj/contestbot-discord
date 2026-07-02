@@ -1,6 +1,17 @@
 {
-  "sourceChannelName": "raw-submissions",
-  "targetChannelName": "volcano-aug25",
-  "approvalEmoji": "⭐",
+  "routes": {
+    "star": {
+      "emoji": "⭐",
+      "sourceChannelNames": ["raw-submissions"],
+      "targetChannelName": "volcano-aug25",
+      "targetChannelId": null
+    },
+    "thumbs": {
+      "emoji": "👍",
+      "sourceChannelNames": ["raw-submissions", "s2j"],
+      "targetChannelName": null,
+      "targetChannelId": null
+    }
+  },
   "adminUserIds": []
 }

@@ -47,23 +47,51 @@ const client = new Client({
 // Configuration management
 const CONFIG_FILE = './config.json';
 
+// Each "route" maps an approval emoji + allowed source channels to a target
+// channel. Reacting with the route's emoji in one of its source channels
+// cross-posts the message to the route's target.
+const DEFAULT_ROUTES = {
+    star: {
+        emoji: '⭐',
+        sourceChannelNames: ['raw-submissions'],
+        targetChannelName: 'volcano-aug25', // change monthly via /set-star-target
+        targetChannelId: null
+    },
+    thumbs: {
+        emoji: '👍',
+        sourceChannelNames: ['raw-submissions', 's2j'],
+        targetChannelName: null, // set via /set-thumbs-target
+        targetChannelId: null
+    }
+};
+
 // Load or create config
 function loadConfig() {
+    let raw = null;
     try {
         if (fs.existsSync(CONFIG_FILE)) {
-            return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+            raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
         }
     } catch (error) {
         console.error('Error loading config:', error);
     }
-    
-    // Default config
-    return {
-        sourceChannelName: 'raw-submissions',
-        targetChannelName: 'volcano-aug25', // CHANGE target monthly!
-        approvalEmoji: '⭐',
-        adminUserIds: [] // Add your Discord user ID here for admin access
+
+    if (raw?.routes) return raw;
+
+    // Migrate pre-routes flat config (sourceChannelName/targetChannelName/approvalEmoji)
+    const migrated = {
+        routes: structuredClone(DEFAULT_ROUTES),
+        adminUserIds: raw?.adminUserIds ?? [] // Add your Discord user ID here for admin access
     };
+    if (raw) {
+        if (raw.approvalEmoji) migrated.routes.star.emoji = raw.approvalEmoji;
+        if (raw.sourceChannelName) migrated.routes.star.sourceChannelNames = [raw.sourceChannelName];
+        if (raw.targetChannelName) migrated.routes.star.targetChannelName = raw.targetChannelName;
+        if (raw.targetChannelId) migrated.routes.star.targetChannelId = raw.targetChannelId;
+        saveConfig(migrated);
+        console.log('Migrated config.json to routes format');
+    }
+    return migrated;
 }
 
 function saveConfig(newConfig) {
@@ -77,9 +105,6 @@ function saveConfig(newConfig) {
 }
 
 let config = loadConfig();
-if (!Object.prototype.hasOwnProperty.call(config, 'targetChannelId')) {
-    config.targetChannelId = null;
-}
 
 const diagnostics = {
     readyAt: null,
@@ -120,6 +145,15 @@ function formatBytes(bytes) {
     if (kb < 1024) return `${kb.toFixed(1)} KB`;
     const mb = kb / 1024;
     return `${mb.toFixed(2)} MB`;
+}
+
+function describeSources(route) {
+    return route.sourceChannelNames.map(name => `#${name}`).join(', ');
+}
+
+function describeTarget(route) {
+    if (route.targetChannelId) return `<#${route.targetChannelId}>`;
+    return route.targetChannelName ? `#${route.targetChannelName}` : '*not set*';
 }
 
 function logGatewayEvent(key, logFn, message, details = {}) {
@@ -241,31 +275,46 @@ async function downloadFreshAttachment(message) {
     return { attachment: latestAttachment, imageFile };
 }
 
-async function resolveTargetChannel(guildId) {
-    if (config.targetChannelId) {
-        const byId = await client.channels.fetch(config.targetChannelId).catch(() => null);
+async function resolveTargetChannel(route, guildId) {
+    if (route.targetChannelId) {
+        const byId = await client.channels.fetch(route.targetChannelId).catch(() => null);
         if (byId && byId.guild?.id === guildId) return byId;
     }
 
+    if (!route.targetChannelName) return null;
+
     return client.channels.cache.find(
-        ch => ch.name === config.targetChannelName && ch.guild.id === guildId
+        ch => ch.name === route.targetChannelName && ch.guild.id === guildId
     ) ?? null;
 }
 
 // Slash commands
-const commands = [
-    new SlashCommandBuilder()
-        .setName('set-target')
-        .setDescription('Set the target forum for cross-posting (Admin only)')
+
+// Maps set-target command name -> route key in config.routes
+const SET_TARGET_COMMANDS = {
+    'set-star-target': 'star',
+    'set-thumbs-target': 'thumbs'
+};
+
+function setTargetCommand(name, emoji) {
+    return new SlashCommandBuilder()
+        .setName(name)
+        .setDescription(`Set the target channel for ${emoji} approvals (Admin only)`)
         .addChannelOption(option =>
-            option.setName('forum')
-                .setDescription('The forum channel to set as target')
-                .setRequired(true)),
-    
+            option.setName('channel')
+                .setDescription(`Forum or text channel to cross-post ${emoji}-approved posts into`)
+                .addChannelTypes(ChannelType.GuildForum, ChannelType.GuildText)
+                .setRequired(true));
+}
+
+const commands = [
+    setTargetCommand('set-star-target', config.routes.star.emoji),
+    setTargetCommand('set-thumbs-target', config.routes.thumbs.emoji),
+
     new SlashCommandBuilder()
-        .setName('get-target')
-        .setDescription('Display the current target forum'),
-    
+        .setName('get-targets')
+        .setDescription('Display the current cross-post targets'),
+
     new SlashCommandBuilder()
         .setName('status')
         .setDescription('Show bot status and configuration'),
@@ -396,8 +445,9 @@ async function deleteOldThreads(channelId, daysOld, dryRun) {
 client.once('ready', async () => {
     diagnostics.readyAt = new Date().toISOString();
     console.log(`Logged in as ${client.user.tag}`);
-    console.log(`Bot is ready! Monitoring #${config.sourceChannelName} for ${config.approvalEmoji} reactions`);
-    console.log(`Target channel: #${config.targetChannelName}`);
+    for (const [key, route] of Object.entries(config.routes)) {
+        console.log(`Route "${key}": ${route.emoji} in ${describeSources(route)} → ${route.targetChannelName ? `#${route.targetChannelName}` : '(not set)'}`);
+    }
     
     // Register slash commands
     await registerCommands();
@@ -439,7 +489,9 @@ const server = http.createServer((req, res) => {
             bot: discordReady && client.user ? client.user.tag : 'offline',
             discordReady,
             uptime: Math.floor(process.uptime()),
-            target: config.targetChannelName,
+            targets: Object.fromEntries(
+                Object.entries(config.routes).map(([key, route]) => [key, route.targetChannelName])
+            ),
             diagnostics
         }));
     } else {
@@ -467,8 +519,10 @@ client.on('messageReactionAdd', async (reaction, user) => {
         }
     }
 
-    // Only process star emoji reactions
-    if (reaction.emoji.name !== config.approvalEmoji) return;
+    // Only process reactions matching a configured route's approval emoji
+    const routeEntry = Object.entries(config.routes).find(([, r]) => r.emoji === reaction.emoji.name);
+    if (!routeEntry) return;
+    const [routeKey, route] = routeEntry;
 
     const message = reaction.message;
 
@@ -487,24 +541,27 @@ client.on('messageReactionAdd', async (reaction, user) => {
     // For forum channels, we need to check the parent channel name
     const actualChannelName = sourceChannel.parent ? sourceChannel.parent.name : sourceChannel.name;
 
-    console.log(`Reaction detected in: "${actualChannelName}" (post: "${sourceChannel.name}")`);
+    console.log(`${route.emoji} reaction detected in: "${actualChannelName}" (post: "${sourceChannel.name}")`);
 
-    // Security check: Only process reactions from the raw-submissions forum
-    if (actualChannelName !== config.sourceChannelName) {
-        console.log(`Ignoring reaction from channel: "${actualChannelName}" (looking for "${config.sourceChannelName}")`);
+    // Security check: Only process reactions from the route's source channels
+    if (!route.sourceChannelNames.includes(actualChannelName)) {
+        console.log(`Ignoring ${route.emoji} reaction from channel: "${actualChannelName}" (route "${routeKey}" listens in ${describeSources(route)})`);
         return;
     }
 
-    if (successfulCrossPosts.has(message.id)) {
-        console.log(`Message ${message.id} already cross-posted; ignoring duplicate approval.`);
+    // Dedupe per route so the same message can still go through the other route
+    const dedupeKey = `${routeKey}:${message.id}`;
+
+    if (successfulCrossPosts.has(dedupeKey)) {
+        console.log(`Message ${message.id} already cross-posted via route "${routeKey}"; ignoring duplicate approval.`);
         return;
     }
 
-    if (processingMessageIds.has(message.id)) {
-        console.log(`Message ${message.id} is already being processed; ignoring duplicate approval event.`);
+    if (processingMessageIds.has(dedupeKey)) {
+        console.log(`Message ${message.id} is already being processed via route "${routeKey}"; ignoring duplicate approval event.`);
         return;
     }
-    processingMessageIds.add(message.id);
+    processingMessageIds.add(dedupeKey);
 
     let attachment; // declared here so the catch block can reference it
 
@@ -519,14 +576,19 @@ client.on('messageReactionAdd', async (reaction, user) => {
             await previousSuccessReaction.users.remove(client.user.id).catch(console.error);
         }
 
-        // Find target channel in the same guild
-        const targetChannel = await resolveTargetChannel(message.guild.id);
+        if (!route.targetChannelName && !route.targetChannelId) {
+            console.warn(`Route "${routeKey}" has no target configured; set one with /set-${routeKey}-target`);
+            return;
+        }
 
-        console.log(`Looking for target channel: "${config.targetChannelName}" (${config.targetChannelId ?? 'no-id-set'})`);
+        // Find target channel in the same guild
+        const targetChannel = await resolveTargetChannel(route, message.guild.id);
+
+        console.log(`Looking for target channel: "${route.targetChannelName}" (${route.targetChannelId ?? 'no-id-set'})`);
         console.log(`Target channel found:`, targetChannel ? `Yes - ${targetChannel.name} (${targetChannel.type})` : 'No');
 
         if (!targetChannel) {
-            console.error(`Target channel #${config.targetChannelName} not found!`);
+            console.error(`Target channel #${route.targetChannelName} not found!`);
             return;
         }
 
@@ -566,18 +628,18 @@ client.on('messageReactionAdd', async (reaction, user) => {
                         files: [imageFile]
                     }
                 });
-                console.log(`✅ Successfully cross-posted as new forum thread in #${config.targetChannelName}`);
+                console.log(`✅ Successfully cross-posted as new forum thread in #${targetChannel.name}`);
             } else {
                 // For regular text channels, send normally
                 await targetChannel.send({
                     content: crossPostContent,
                     files: [imageFile]
                 });
-                console.log(`✅ Successfully cross-posted message to #${config.targetChannelName}`);
+                console.log(`✅ Successfully cross-posted message to #${targetChannel.name}`);
             }
         }, `cross-post create for message ${message.id}`);
 
-        successfulCrossPosts.add(message.id);
+        successfulCrossPosts.add(dedupeKey);
 
         // React to original message to confirm cross-posting
         await message.react('✅');
@@ -603,7 +665,7 @@ client.on('messageReactionAdd', async (reaction, user) => {
             await message.react('❌').catch(console.error);
         }
     } finally {
-        processingMessageIds.delete(message.id);
+        processingMessageIds.delete(dedupeKey);
     }
 });
 
@@ -623,38 +685,40 @@ client.on('interactionCreate', async interaction => {
             interaction.memberPermissions?.has(PermissionFlagsBits.Administrator);
 
         switch (commandName) {
-            case 'set-target':
+            case 'set-star-target':
+            case 'set-thumbs-target': {
                 if (!isAdmin) {
                     await interaction.reply({ content: '❌ This command requires administrator permissions.', ephemeral: true });
                     return;
                 }
 
-                const targetChannel = interaction.options.getChannel('forum');
-                
-                if (targetChannel.type !== ChannelType.GuildForum) {
-                    await interaction.reply({ content: '❌ Target must be a forum channel!', ephemeral: true });
-                    return;
-                }
+                const route = config.routes[SET_TARGET_COMMANDS[commandName]];
+                const targetChannel = interaction.options.getChannel('channel');
 
-                config.targetChannelName = targetChannel.name;
-                config.targetChannelId = targetChannel.id;
+                route.targetChannelName = targetChannel.name;
+                route.targetChannelId = targetChannel.id;
                 if (saveConfig(config)) {
-                    await interaction.reply({ 
-                        content: `✅ Target forum updated to **#${targetChannel.name}**`,
-                        ephemeral: true 
+                    await interaction.reply({
+                        content: `✅ ${route.emoji} target updated to **#${targetChannel.name}**`,
+                        ephemeral: true
                     });
-                    console.log(`Target forum changed to #${targetChannel.name} by ${user.tag}`);
+                    console.log(`${route.emoji} target changed to #${targetChannel.name} by ${user.tag}`);
                 } else {
                     await interaction.reply({ content: '❌ Failed to save configuration.', ephemeral: true });
                 }
                 break;
+            }
 
-            case 'get-target':
-                await interaction.reply({ 
-                    content: `📍 Current target forum: **#${config.targetChannelName}** (${config.targetChannelId ? `<#${config.targetChannelId}>` : 'ID not set'})`,
-                    ephemeral: true 
+            case 'get-targets': {
+                const lines = Object.values(config.routes).map(
+                    route => `${route.emoji} ${describeSources(route)} → ${describeTarget(route)}`
+                );
+                await interaction.reply({
+                    content: `📍 Current cross-post targets:\n${lines.join('\n')}`,
+                    ephemeral: true
                 });
                 break;
+            }
 
             case 'cleanup-old-threads':
                 if (!isAdmin) {
@@ -692,19 +756,24 @@ client.on('interactionCreate', async interaction => {
                 }
                 break;
 
-            case 'status':
+            case 'status': {
                 const uptime = Math.floor(client.uptime / 1000); // uptime in seconds
                 const hours = Math.floor(uptime / 3600);
                 const minutes = Math.floor((uptime % 3600) / 60);
                 const seconds = uptime % 60;
                 const uptimeStr = `${hours}h ${minutes}m ${seconds}s`;
-                
+
+                // One row of inline fields per route, then a bot-health row
+                const routeFields = Object.values(config.routes).flatMap(route => [
+                    { name: `${route.emoji} Sources`, value: describeSources(route), inline: true },
+                    { name: `${route.emoji} Target`, value: describeTarget(route), inline: true },
+                    { name: `${route.emoji} Approval Emoji`, value: route.emoji, inline: true }
+                ]);
+
                 const statusEmbed = {
                     title: '🤖 Contest Bot Status',
                     fields: [
-                        { name: '📥 Source Forum', value: `#${config.sourceChannelName}`, inline: true },
-                        { name: '📤 Target Forum', value: `#${config.targetChannelName}\n${config.targetChannelId ? `<#${config.targetChannelId}>` : 'ID not set'}`, inline: true },
-                        { name: '⭐ Approval Emoji', value: config.approvalEmoji, inline: true },
+                        ...routeFields,
                         { name: '🔧 Bot Status', value: '✅ Online and Monitoring', inline: true },
                         { name: '⏱️ Uptime', value: uptimeStr, inline: true },
                         { name: '📊 Ping', value: `${client.ws.ping}ms`, inline: true }
@@ -713,9 +782,10 @@ client.on('interactionCreate', async interaction => {
                     timestamp: new Date(),
                     footer: { text: 'Status checked' }
                 };
-                
+
                 await interaction.reply({ embeds: [statusEmbed], ephemeral: true });
                 break;
+            }
 
             default:
                 await interaction.reply({ content: '❌ Unknown command.', ephemeral: true });

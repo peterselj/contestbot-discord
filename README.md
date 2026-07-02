@@ -1,29 +1,37 @@
 # Contest Bot
 
-A Discord bot that automatically cross-posts approved content from a private submissions forum to public monthly contest forums.
+A Discord bot that cross-posts approved content from source channels to target channels, driven by emoji reactions. It supports multiple independent **routes** — each route maps an approval emoji + source channels to a target channel.
+
+## Routes
+
+| Route | Emoji | Sources | Target |
+|-------|-------|---------|--------|
+| **Star** (monthly contest) | ⭐ | `#raw-submissions` | monthly contest forum (e.g. `#volcano-aug25`) |
+| **Thumbs** (boards) | 👍 | `#raw-submissions`, `#s2j` | set via `/set-thumbs-target` (e.g. `#🎨〢boards`) |
 
 ## Features
 
-- ⭐ **Star Approval System**: React with ⭐ to approve posts for cross-posting
-- 🔄 **Auto Cross-Posting**: Automatically creates new forum threads in target channels
-- 🎛️ **Admin Commands**: Easy monthly target forum switching via Discord commands
+- ⭐👍 **Reaction Approval System**: React with a route's emoji to approve posts for cross-posting
+- 🔄 **Auto Cross-Posting**: Creates new forum threads (or messages, for text-channel targets) in the route's target
+- 🎛️ **Admin Commands**: Easy target switching per route via Discord commands
 - 🔒 **Security**: Protects private submission content from unauthorized access
 - 📱 **Image Re-Uploads**: Cross-posts own a fresh copy of each approved image
 
 ## Commands
 
-- `/set-target <forum>` - Change the monthly target forum (admin only)
-- `/get-target` - Display current target forum
-- `/status` - Show bot status and configuration
+- `/set-star-target <channel>` - Change the ⭐ target (admin only; typically updated monthly)
+- `/set-thumbs-target <channel>` - Change the 👍 target (admin only)
+- `/get-targets` - Display both current targets
+- `/status` - Show bot status and configuration (one row per route, plus health)
 - `/cleanup-old-threads` - Delete threads older than N days in #raw-submissions (admin only; supports `dry_run` and `days_old` options)
 
 ## Workflow
 
 1. **Optional: Warm-up check**: Run `/status` command to ensure bot is awake and ready
-2. Users submit content to `#raw-submissions` (private forum)
-3. Moderators review and react with ⭐ to approve posts
-4. Bot automatically cross-posts approved content to current monthly forum
-5. Admins update target forum monthly using `/set-target` command
+2. Users submit content to a source channel
+3. Moderators review and react with ⭐ (contest) or 👍 (boards) to approve posts
+4. Bot automatically cross-posts approved content to the matching route's target
+5. Admins update the ⭐ target forum monthly using `/set-star-target`
 
 ## Setup
 
@@ -39,10 +47,12 @@ See `ai-plans/RENDER_SETUP.md` for deployment instructions.
 ## Configuration
 
 Bot settings are stored in `config.json`:
-- `sourceChannelName`: Source forum (default: "raw-submissions")
-- `targetChannelName`: Current monthly target forum
-- `approvalEmoji`: Emoji for approval (default: ⭐)
+- `routes.<name>.emoji`: Reaction emoji that triggers the route
+- `routes.<name>.sourceChannelNames`: Channels/forums the route listens in
+- `routes.<name>.targetChannelName` / `targetChannelId`: Where approved posts go (`null` = route disabled until set via the route's set-target command)
 - `adminUserIds`: Array of Discord user IDs with admin access
+
+An old flat-format `config.json` is migrated to the routes format automatically on startup.
 
 ## Tech Stack
 
@@ -53,7 +63,7 @@ Bot settings are stored in `config.json`:
 
 ## Reaction Emoji Reference
 
-After a moderator reacts with ⭐, the bot responds with one of these:
+After a moderator reacts with an approval emoji (⭐ or 👍), the bot responds with one of these:
 
 | Reaction | Meaning |
 |----------|---------|
@@ -83,10 +93,10 @@ The bot retrieved the attachment but failed while downloading or uploading it. C
 - If it fails repeatedly, check the Render.com logs for `Attachment fetch via url failed` and `Attachment fetch via proxyURL failed`.
 - If both URLs return 404 across all retries, Discord may no longer be serving that attachment to the bot. Right-click the image in the original post, save it, and manually create the target forum thread.
 
-**Permission / API error** — The bot may have lost access to the target forum, or the target forum was deleted/renamed.
-- Run `/get-target` to confirm the target forum is set correctly.
-- Run `/status` to check the bot is connected and the target channel resolves.
-- If the target changed, run `/set-target` to update it.
+**Permission / API error** — The bot may have lost access to the target channel, or the target was deleted/renamed.
+- Run `/get-targets` to confirm the targets are set correctly.
+- Run `/status` to check the bot is connected and the target channels resolve.
+- If a target changed, run `/set-star-target` or `/set-thumbs-target` to update it.
 
 ---
 
