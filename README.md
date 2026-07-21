@@ -25,6 +25,17 @@ A Discord bot that cross-posts approved content from source channels to target c
 - `/status` - Show bot status and configuration (one row per route, plus health)
 - `/cleanup-old-threads` - Delete threads older than N days in #raw-submissions (admin only; supports `dry_run` and `days_old` options)
 
+Owner-only Doodle Board moderation commands are restricted to the private `#banfeed` channel. Every command targets the durable Unity Player ID shown in banfeed:
+
+- `/ban-status player-id:<id>` - Read `oculusId`, `tempBanUntilV2`, and `permaBan`
+- `/ban-until player-id:<id> date:YYYY-MM-DD reason:<text>` - Set the temporary expiry at midnight `America/New_York`
+- `/ban-extend player-id:<id> days:<N> reason:<text>` - Extend the current temporary expiry by a positive number of days
+- `/ban-clear-temporary player-id:<id> reason:<text>` - Clear only the temporary ban
+- `/ban-permanent player-id:<id> reason:<text>` - Set the permanent ban
+- `/ban-remove-permanent player-id:<id> reason:<text>` - Remove only the permanent ban
+
+Moderation writes are made through Unity Cloud Save Admin REST and read back before ContestBot reports success. A verified write also emits `moderationBanAdjusted` best-effort; an Analytics failure is shown as a warning and does not undo the Cloud Save result. Confirmations are visible in the private channel and begin with ✅ or ❌.
+
 ## Workflow
 
 1. **Optional: Warm-up check**: Run `/status` command to ensure bot is awake and ready
@@ -38,8 +49,20 @@ A Discord bot that cross-posts approved content from source channels to target c
 ### Local Development
 1. Clone this repository
 2. Install dependencies: `npm install`
-3. Create `.env` file with your Discord bot token and client ID
+3. Create `.env` file with the environment variables listed below (use `UNITY_ENVIRONMENT=dev` for local acceptance testing)
 4. Run: `node index.js`
+
+### Moderation environment variables
+
+These values belong in local `.env` or Render's secret environment settings. Never commit credential values.
+
+| Variable | Value |
+|---|---|
+| `UNITY_ENVIRONMENT` | Exactly `dev` or `production`; no implicit default is used |
+| `UGS_CLI_SERVICE_KEY_ID` | Key ID for the `oculusid_lookups` Unity service account |
+| `UGS_CLI_SERVICE_SECRET_KEY` | Secret for the same Unity service account |
+
+The service account requires **Unity Environments Viewer** and **Cloud Save Editor**. ContestBot uses project `78bb0c7c-645b-4cb2-ae06-d51d5c93420b` and selects the fixed dev/production environment ID from `UNITY_ENVIRONMENT`.
 
 ### Production (Render.com)
 See `ai-plans/RENDER_SETUP.md` for deployment instructions.

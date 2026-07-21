@@ -42,8 +42,13 @@
 In the **Environment** section, add these variables:
 - **Key**: `DISCORD_TOKEN` | **Value**: `your_discord_bot_token_here`
 - **Key**: `CLIENT_ID` | **Value**: `your_bot_client_id_here`
+- **Key**: `UNITY_ENVIRONMENT` | **Value**: `dev` for acceptance testing, then `production` only when production rollout is approved
+- **Key**: `UGS_CLI_SERVICE_KEY_ID` | **Value**: key ID for the `oculusid_lookups` Unity service account
+- **Key**: `UGS_CLI_SERVICE_SECRET_KEY` | **Value**: secret for the same Unity service account
 
 ⚠️ **Important**: Get these from your Discord Developer Portal if you don't have them saved.
+
+The Unity credentials must stay in Render's secret environment settings and must never be pasted into Discord, logs, or committed files. The service account needs **Unity Environments Viewer** and **Cloud Save Editor**.
 
 ### 5. Deploy!
 1. Click **"Create Web Service"**
@@ -93,6 +98,23 @@ In the **Environment** section, add these variables:
 - Go to your Discord server
 - Add a ⭐ reaction to a post in `#raw-submissions`
 - Should immediately cross-post to your target forum
+
+### Phase 3 moderation acceptance test
+
+Run `npm test` before deployment. For the first live integration test, keep `UNITY_ENVIRONMENT=dev` and use a dedicated dev test player's Unity Player ID.
+
+1. Confirm the six `/ban-*` commands appear after startup command registration.
+2. In a channel other than `#banfeed`, invoke `/ban-status`; it must return ❌ and perform no Unity request.
+3. In `#banfeed`, invoke `/ban-status` as an unauthorized account; it must return a visible ❌ and perform no Unity request.
+4. In `#banfeed`, invoke `/ban-status player-id:<dev-test-id>` as Peter, Strictly, or a member with the owner role. Compare all three returned keys with the Unity Cloud Save dashboard.
+5. Invoke `/ban-until` with a near-future date and a clear test reason. Confirm the displayed UTC value represents midnight `America/New_York`, then confirm the exact `tempBanUntilV2` value in Cloud Save.
+6. Invoke `/ban-extend`, then verify that the stored expiry advanced by the requested number of days.
+7. Test `/ban-permanent` and `/ban-remove-permanent`; verify `permaBan` changes independently of `tempBanUntilV2`.
+8. Test `/ban-clear-temporary`; verify it does not change `permaBan`.
+9. In Unity Analytics Event Browser, confirm `moderationBanAdjusted` contains the case ID, player/Oculus IDs, `dev`, `manual_admin`, action, previous/new values, and reason.
+10. Temporarily test an Analytics failure only if it can be done without weakening Cloud Save verification. The command must show ✅ for the verified write plus an Analytics warning.
+
+Do not switch Render to `UNITY_ENVIRONMENT=production`, deploy production credentials, or exercise these commands against a real player until the dev checks are accepted. After changing the environment, restart the service and confirm `/ban-status` displays the expected environment before any write.
 
 ## 🎉 You're Done!
 
