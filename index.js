@@ -16,6 +16,13 @@ const {
 } = require('discord.js');
 const fs = require('fs');
 const http = require('http');
+const {
+    MODERATION_CHANNEL_ID,
+    MODERATION_COMMAND_NAMES,
+    UnityModerationClient,
+    authorizeModerationCommand,
+    formatModerationState
+} = require('./moderation');
 
 // Validate required environment variables
 if (!process.env.DISCORD_TOKEN) {
@@ -32,6 +39,14 @@ if (!process.env.CLIENT_ID) {
 
 if (!process.env.RAW_SUBMISSIONS_CHANNEL_ID) {
     console.warn('⚠️  RAW_SUBMISSIONS_CHANNEL_ID not set — /cleanup-old-threads will not work');
+}
+
+if (!process.env.UNITY_ENVIRONMENT) {
+    console.warn('Unity moderation is not configured — set UNITY_ENVIRONMENT to dev or production');
+}
+
+if (!process.env.UGS_CLI_SERVICE_KEY_ID || !process.env.UGS_CLI_SERVICE_SECRET_KEY) {
+    console.warn('Unity moderation is not configured — service-account credentials are missing');
 }
 
 const client = new Client({
@@ -307,6 +322,68 @@ function setTargetCommand(name, emoji) {
                 .setRequired(true));
 }
 
+function addModerationTarget(command) {
+    return command.addStringOption(option =>
+        option.setName('player-id')
+            .setDescription('Durable Unity Player ID shown in #banfeed')
+            .setMaxLength(128)
+            .setRequired(true));
+}
+
+function addModerationReason(command) {
+    return command.addStringOption(option =>
+        option.setName('reason')
+            .setDescription('Required audit reason for this moderation change')
+            .setMaxLength(500)
+            .setRequired(true));
+}
+
+const moderationCommands = [
+    addModerationTarget(
+        new SlashCommandBuilder()
+            .setName('ban-status')
+            .setDescription('Show a player’s current Doodle Board ban state (Owner only)')
+    ),
+    addModerationReason(
+        addModerationTarget(
+            new SlashCommandBuilder()
+                .setName('ban-until')
+                .setDescription('Set a temporary Doodle Board ban expiry (Owner only)')
+        ).addStringOption(option =>
+            option.setName('date')
+                .setDescription('YYYY-MM-DD at midnight America/New_York')
+                .setMinLength(10)
+                .setMaxLength(10)
+                .setRequired(true))
+    ),
+    addModerationReason(
+        addModerationTarget(
+            new SlashCommandBuilder()
+                .setName('ban-extend')
+                .setDescription('Extend a temporary Doodle Board ban (Owner only)')
+        ).addIntegerOption(option =>
+            option.setName('days')
+                .setDescription('Positive number of days to add')
+                .setMinValue(1)
+                .setRequired(true))
+    ),
+    addModerationReason(addModerationTarget(
+        new SlashCommandBuilder()
+            .setName('ban-clear-temporary')
+            .setDescription('Clear only a temporary Doodle Board ban (Owner only)')
+    )),
+    addModerationReason(addModerationTarget(
+        new SlashCommandBuilder()
+            .setName('ban-permanent')
+            .setDescription('Set a permanent Doodle Board ban (Owner only)')
+    )),
+    addModerationReason(addModerationTarget(
+        new SlashCommandBuilder()
+            .setName('ban-remove-permanent')
+            .setDescription('Remove only a permanent Doodle Board ban (Owner only)')
+    ))
+];
+
 const commands = [
     setTargetCommand('set-star-target', config.routes.star.emoji),
     setTargetCommand('set-thumbs-target', config.routes.thumbs.emoji),
@@ -330,6 +407,7 @@ const commands = [
             option.setName('days_old')
                 .setDescription('Delete threads older than this many days. Default: 45')
                 .setRequired(false)),
+    ...moderationCommands,
 ];
 
 // Register slash commands
@@ -684,6 +762,66 @@ client.on('interactionCreate', async interaction => {
         const isAdmin = config.adminUserIds.includes(user.id) ||
             interaction.memberPermissions?.has(PermissionFlagsBits.Administrator);
 
+        if (MODERATION_COMMAND_NAMES.has(commandName)) {
+            const authorization = authorizeModerationCommand({
+                userId: user.id,
+                roleIds: interaction.member?.roles,
+                channelId: interaction.channelId
+            });
+            if (!authorization.allowed) {
+                await interaction.reply({
+                    content: `❌ ${authorization.message}`,
+                    ephemeral: interaction.channelId !== MODERATION_CHANNEL_ID,
+                    allowedMentions: { parse: [] }
+                });
+                return;
+            }
+
+            await interaction.deferReply();
+            const environment = process.env.UNITY_ENVIRONMENT;
+            const moderationClient = new UnityModerationClient({
+                environment,
+                keyId: process.env.UGS_CLI_SERVICE_KEY_ID,
+                secret: process.env.UGS_CLI_SERVICE_SECRET_KEY
+            });
+            const playerId = interaction.options.getString('player-id', true).trim();
+
+            if (commandName === 'ban-status') {
+                const state = await moderationClient.readState(playerId);
+                await interaction.editReply({
+                    content: `✅ Ban status read successfully.\n${formatModerationState(playerId, state, environment)}`,
+                    allowedMentions: { parse: [] }
+                });
+                return;
+            }
+
+            const reason = interaction.options.getString('reason', true).trim();
+            if (!reason) throw new Error('Reason cannot be blank.');
+            const result = await moderationClient.applyCommand({
+                commandName,
+                playerId,
+                date: interaction.options.getString('date'),
+                days: interaction.options.getInteger('days'),
+                reason
+            });
+            const warning = result.analyticsWarning
+                ? '\n⚠️ Cloud Save was verified, but the Analytics audit event failed.'
+                : '';
+            await interaction.editReply({
+                content:
+                    `✅ /${commandName} completed and verified.\n` +
+                    `${formatModerationState(playerId, result.after, environment)}\n` +
+                    `**Reason:** ${reason}${warning}`,
+                allowedMentions: { parse: [] }
+            });
+            console.log(`Moderation command /${commandName} completed by ${user.tag}`, {
+                playerId,
+                environment,
+                analyticsWarning: Boolean(result.analyticsWarning)
+            });
+            return;
+        }
+
         switch (commandName) {
             case 'set-star-target':
             case 'set-thumbs-target': {
@@ -793,12 +931,16 @@ client.on('interactionCreate', async interaction => {
     } catch (error) {
         console.error(`Error handling /${commandName}:`, error);
 
+        const errorMessage = MODERATION_COMMAND_NAMES.has(commandName)
+            ? `❌ /${commandName} failed: ${error.message}`
+            : '❌ An error occurred while processing the command.';
+
         if (interaction.deferred) {
-            await interaction.editReply({ content: '❌ An error occurred while processing the command.' }).catch(console.error);
+            await interaction.editReply({ content: errorMessage }).catch(console.error);
         } else if (interaction.replied) {
-            await interaction.followUp({ content: '❌ An error occurred while processing the command.', ephemeral: true }).catch(console.error);
+            await interaction.followUp({ content: errorMessage, ephemeral: true }).catch(console.error);
         } else {
-            await interaction.reply({ content: '❌ An error occurred while processing the command.', ephemeral: true }).catch(console.error);
+            await interaction.reply({ content: errorMessage, ephemeral: true }).catch(console.error);
         }
     }
 });
