@@ -9,7 +9,13 @@
     "thumbs": {
       "emoji": "👍",
       "sourceChannelNames": ["raw-submissions", "s2j"],
-      "targetChannelName": null,
+      "targetChannelName": "🎨〢boards",
+      "targetChannelId": null
+    },
+    "picasso": {
+      "emoji": "🎨",
+      "sourceChannelNames": ["raw-picasso"],
+      "targetChannelName": "picasso-volcano-aug26",
       "targetChannelId": null
     }
   },

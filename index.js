@@ -16,6 +16,7 @@ const {
 } = require('discord.js');
 const fs = require('fs');
 const http = require('http');
+const { DEFAULT_ROUTES, addMissingRoutes } = require('./routes');
 const {
     MODERATION_CHANNEL_ID,
     MODERATION_COMMAND_NAMES,
@@ -62,24 +63,6 @@ const client = new Client({
 // Configuration management
 const CONFIG_FILE = './config.json';
 
-// Each "route" maps an approval emoji + allowed source channels to a target
-// channel. Reacting with the route's emoji in one of its source channels
-// cross-posts the message to the route's target.
-const DEFAULT_ROUTES = {
-    star: {
-        emoji: '⭐',
-        sourceChannelNames: ['raw-submissions'],
-        targetChannelName: 'volcano-aug25', // change monthly via /set-star-target
-        targetChannelId: null
-    },
-    thumbs: {
-        emoji: '👍',
-        sourceChannelNames: ['raw-submissions', 's2j'],
-        targetChannelName: null, // set via /set-thumbs-target
-        targetChannelId: null
-    }
-};
-
 // Load or create config
 function loadConfig() {
     let raw = null;
@@ -91,7 +74,16 @@ function loadConfig() {
         console.error('Error loading config:', error);
     }
 
-    if (raw?.routes) return raw;
+    if (raw?.routes) {
+        // Add routes introduced by newer bot versions without overwriting live
+        // targets that an admin already selected with a slash command.
+        const normalized = addMissingRoutes(raw);
+        if (normalized.changed) {
+            saveConfig(normalized.config);
+            console.log('Added newly available routes to config.json');
+        }
+        return normalized.config;
+    }
 
     // Migrate pre-routes flat config (sourceChannelName/targetChannelName/approvalEmoji)
     const migrated = {
@@ -308,7 +300,8 @@ async function resolveTargetChannel(route, guildId) {
 // Maps set-target command name -> route key in config.routes
 const SET_TARGET_COMMANDS = {
     'set-star-target': 'star',
-    'set-thumbs-target': 'thumbs'
+    'set-thumbs-target': 'thumbs',
+    'set-picasso-target': 'picasso'
 };
 
 function setTargetCommand(name, emoji) {
@@ -387,6 +380,7 @@ const moderationCommands = [
 const commands = [
     setTargetCommand('set-star-target', config.routes.star.emoji),
     setTargetCommand('set-thumbs-target', config.routes.thumbs.emoji),
+    setTargetCommand('set-picasso-target', config.routes.picasso.emoji),
 
     new SlashCommandBuilder()
         .setName('get-targets')
@@ -824,7 +818,8 @@ client.on('interactionCreate', async interaction => {
 
         switch (commandName) {
             case 'set-star-target':
-            case 'set-thumbs-target': {
+            case 'set-thumbs-target':
+            case 'set-picasso-target': {
                 if (!isAdmin) {
                     await interaction.reply({ content: '❌ This command requires administrator permissions.', ephemeral: true });
                     return;
