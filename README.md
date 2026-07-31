@@ -8,10 +8,11 @@ A Discord bot that cross-posts approved content from source channels to target c
 |-------|-------|---------|--------|
 | **Star** (monthly contest) | ⭐ | `#raw-submissions` | monthly contest forum (e.g. `#volcano-aug25`) |
 | **Thumbs** (boards) | 👍 | `#raw-submissions`, `#s2j` | set via `/set-thumbs-target` (e.g. `#🎨〢boards`) |
+| **Picasso** (challenge contest) | 🎨 | `#raw-picasso` | Picasso monthly contest forum (e.g. `#picasso-volcano-aug26`) |
 
 ## Features
 
-- ⭐👍 **Reaction Approval System**: React with a route's emoji to approve posts for cross-posting
+- ⭐👍🎨 **Reaction Approval System**: React with a route's emoji to approve posts for cross-posting
 - 🔄 **Auto Cross-Posting**: Creates new forum threads (or messages, for text-channel targets) in the route's target
 - 🎛️ **Admin Commands**: Easy target switching per route via Discord commands
 - 🔒 **Security**: Protects private submission content from unauthorized access
@@ -21,7 +22,8 @@ A Discord bot that cross-posts approved content from source channels to target c
 
 - `/set-star-target <channel>` - Change the ⭐ target (admin only; typically updated monthly)
 - `/set-thumbs-target <channel>` - Change the 👍 target (admin only)
-- `/get-targets` - Display both current targets
+- `/set-picasso-target <channel>` - Change the 🎨 Picasso target (admin only; typically updated monthly)
+- `/get-targets` - Display all current targets
 - `/status` - Show bot status and configuration (one row per route, plus health)
 - `/cleanup-old-threads` - Delete threads older than N days in #raw-submissions (admin only; supports `dry_run` and `days_old` options)
 
@@ -40,9 +42,9 @@ Moderation writes are made through Unity Cloud Save Admin REST and read back bef
 
 1. **Optional: Warm-up check**: Run `/status` command to ensure bot is awake and ready
 2. Users submit content to a source channel
-3. Moderators review and react with ⭐ (contest) or 👍 (boards) to approve posts
+3. Moderators review and react with ⭐ (regular contest), 🎨 (Picasso contest), or 👍 (boards) to approve posts
 4. Bot automatically cross-posts approved content to the matching route's target
-5. Admins update the ⭐ target forum monthly using `/set-star-target`
+5. Admins update the ⭐ and 🎨 target forums monthly using `/set-star-target` and `/set-picasso-target`
 
 ## Setup
 
@@ -86,7 +88,7 @@ An old flat-format `config.json` is migrated to the routes format automatically 
 
 ## Reaction Emoji Reference
 
-After a moderator reacts with an approval emoji (⭐ or 👍), the bot responds with one of these:
+After a moderator reacts with an approval emoji (⭐, 🎨, or 👍), the bot responds with one of these:
 
 | Reaction | Meaning |
 |----------|---------|
@@ -119,7 +121,7 @@ The bot retrieved the attachment but failed while downloading or uploading it. C
 **Permission / API error** — The bot may have lost access to the target channel, or the target was deleted/renamed.
 - Run `/get-targets` to confirm the targets are set correctly.
 - Run `/status` to check the bot is connected and the target channels resolve.
-- If a target changed, run `/set-star-target` or `/set-thumbs-target` to update it.
+- If a target changed, run its matching `/set-star-target`, `/set-picasso-target`, or `/set-thumbs-target` command.
 
 ---
 
