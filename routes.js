@@ -7,7 +7,7 @@ const DEFAULT_ROUTES = {
     },
     thumbs: {
         emoji: '👍',
-        sourceChannelNames: ['raw-submissions', 's2j'],
+        sourceChannelNames: ['raw-submissions', 'raw-picasso', 's2j'],
         targetChannelName: '🎨〢boards',
         targetChannelId: null
     },
@@ -27,6 +27,14 @@ function addMissingRoutes(config) {
         if (!normalized.routes[routeKey]) {
             normalized.routes[routeKey] = structuredClone(defaultRoute);
             changed = true;
+            continue;
+        }
+
+        for (const sourceChannelName of defaultRoute.sourceChannelNames) {
+            if (!normalized.routes[routeKey].sourceChannelNames.includes(sourceChannelName)) {
+                normalized.routes[routeKey].sourceChannelNames.push(sourceChannelName);
+                changed = true;
+            }
         }
     }
 

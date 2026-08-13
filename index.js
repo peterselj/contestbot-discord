@@ -18,11 +18,11 @@ const fs = require('fs');
 const http = require('http');
 const { DEFAULT_ROUTES, addMissingRoutes } = require('./routes');
 const {
-    MODERATION_CHANNEL_ID,
     MODERATION_COMMAND_NAMES,
     UnityModerationClient,
     authorizeModerationCommand,
-    formatModerationState
+    formatModerationState,
+    isModerationChannel
 } = require('./moderation');
 
 // Validate required environment variables
@@ -757,15 +757,23 @@ client.on('interactionCreate', async interaction => {
             interaction.memberPermissions?.has(PermissionFlagsBits.Administrator);
 
         if (MODERATION_COMMAND_NAMES.has(commandName)) {
+            // Slash commands used in forum posts have the post as their channel;
+            // authorize against the parent forum's name in that case.
+            const moderationChannel = {
+                channelId: interaction.channelId,
+                channelName: interaction.channel?.isThread?.()
+                    ? interaction.channel.parent?.name
+                    : interaction.channel?.name
+            };
             const authorization = authorizeModerationCommand({
                 userId: user.id,
                 roleIds: interaction.member?.roles,
-                channelId: interaction.channelId
+                ...moderationChannel
             });
             if (!authorization.allowed) {
                 await interaction.reply({
                     content: `❌ ${authorization.message}`,
-                    ephemeral: interaction.channelId !== MODERATION_CHANNEL_ID,
+                    ephemeral: !isModerationChannel(moderationChannel),
                     allowedMentions: { parse: [] }
                 });
                 return;

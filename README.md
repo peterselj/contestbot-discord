@@ -7,7 +7,7 @@ A Discord bot that cross-posts approved content from source channels to target c
 | Route | Emoji | Sources | Target |
 |-------|-------|---------|--------|
 | **Star** (monthly contest) | ⭐ | `#raw-submissions` | monthly contest forum (e.g. `#volcano-aug25`) |
-| **Thumbs** (boards) | 👍 | `#raw-submissions`, `#s2j` | set via `/set-thumbs-target` (e.g. `#🎨〢boards`) |
+| **Thumbs** (boards) | 👍 | `#raw-submissions`, `#raw-picasso`, `#s2j` | set via `/set-thumbs-target` (e.g. `#🎨〢boards`) |
 | **Picasso** (challenge contest) | 🎨 | `#raw-picasso` | Picasso monthly contest forum (e.g. `#picasso-volcano-aug26`) |
 
 ## Features
@@ -27,7 +27,7 @@ A Discord bot that cross-posts approved content from source channels to target c
 - `/status` - Show bot status and configuration (one row per route, plus health)
 - `/cleanup-old-threads` - Delete threads older than N days in #raw-submissions (admin only; supports `dry_run` and `days_old` options)
 
-Owner-only Doodle Board moderation commands are restricted to the private `#banfeed` channel. Every command targets the durable Unity Player ID shown in banfeed:
+Owner-only Doodle Board moderation commands can be used in `#banfeed`, `#raw-submissions`, `#raw-picasso`, and `#s2j`. Every command targets the durable Unity Player ID shown in banfeed:
 
 - `/ban-status player-id:<id>` - Read `oculusId`, `tempBanUntilV2`, and `permaBan`
 - `/ban-until player-id:<id> date:YYYY-MM-DD reason:<text>` - Set the temporary expiry at midnight `America/New_York`

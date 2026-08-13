@@ -5,6 +5,10 @@ const { DEFAULT_ROUTES, addMissingRoutes } = require('../routes');
 
 test('thumbs-up approvals default to the permanent boards channel', () => {
     assert.equal(DEFAULT_ROUTES.thumbs.targetChannelName, '🎨〢boards');
+    assert.deepEqual(
+        DEFAULT_ROUTES.thumbs.sourceChannelNames,
+        ['raw-submissions', 'raw-picasso', 's2j']
+    );
 });
 
 test('Picasso approvals listen only in raw-picasso and default to the August target', () => {
@@ -54,4 +58,24 @@ test('a fully current config is returned unchanged', () => {
 
     assert.equal(result.changed, false);
     assert.deepEqual(result.config, current);
+});
+
+test('an existing config gains new source channels without overwriting its live target', () => {
+    const current = {
+        routes: structuredClone(DEFAULT_ROUTES),
+        adminUserIds: []
+    };
+    current.routes.thumbs.sourceChannelNames = ['raw-submissions', 's2j'];
+    current.routes.thumbs.targetChannelName = 'live-boards-target';
+    current.routes.thumbs.targetChannelId = '456';
+
+    const result = addMissingRoutes(current);
+
+    assert.equal(result.changed, true);
+    assert.deepEqual(
+        result.config.routes.thumbs.sourceChannelNames,
+        ['raw-submissions', 's2j', 'raw-picasso']
+    );
+    assert.equal(result.config.routes.thumbs.targetChannelName, 'live-boards-target');
+    assert.equal(result.config.routes.thumbs.targetChannelId, '456');
 });

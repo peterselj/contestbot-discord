@@ -104,8 +104,8 @@ The Unity credentials must stay in Render's secret environment settings and must
 Run `npm test` before deployment. For the first live integration test, keep `UNITY_ENVIRONMENT=dev` and use a dedicated dev test player's Unity Player ID.
 
 1. Confirm the six `/ban-*` commands appear after startup command registration.
-2. In a channel other than `#banfeed`, invoke `/ban-status`; it must return ❌ and perform no Unity request.
-3. In `#banfeed`, invoke `/ban-status` as an unauthorized account; it must return a visible ❌ and perform no Unity request.
+2. In a channel other than `#banfeed`, `#raw-submissions`, `#raw-picasso`, or `#s2j`, invoke `/ban-status`; it must return ❌ and perform no Unity request.
+3. In one of the approved moderation channels, invoke `/ban-status` as an unauthorized account; it must return a visible ❌ and perform no Unity request.
 4. In `#banfeed`, invoke `/ban-status player-id:<dev-test-id>` as Peter, Strictly, or a member with the owner role. Compare all three returned keys with the Unity Cloud Save dashboard.
 5. Invoke `/ban-until` with a near-future date and a clear test reason. Confirm the displayed UTC value represents midnight `America/New_York`, then confirm the exact `tempBanUntilV2` value in Cloud Save.
 6. Invoke `/ban-extend`, then verify that the stored expiry advanced by the requested number of days.

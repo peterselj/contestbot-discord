@@ -8,7 +8,7 @@
     },
     "thumbs": {
       "emoji": "👍",
-      "sourceChannelNames": ["raw-submissions", "s2j"],
+      "sourceChannelNames": ["raw-submissions", "raw-picasso", "s2j"],
       "targetChannelName": "🎨〢boards",
       "targetChannelId": null
     },

@@ -6,6 +6,11 @@ const UNITY_ENVIRONMENT_IDS = {
     production: 'cef86e19-3bef-4090-b068-d91a95e96acf'
 };
 const MODERATION_CHANNEL_ID = '1528581029651288244';
+const ADDITIONAL_MODERATION_CHANNEL_NAMES = new Set([
+    'raw-submissions',
+    'raw-picasso',
+    's2j'
+]);
 const MODERATION_USER_IDS = new Set([
     '213304642925363202',
     '1293731107459829851'
@@ -38,9 +43,19 @@ function normalizeRoleIds(roleIds) {
     return [];
 }
 
-function authorizeModerationCommand({ userId, roleIds, channelId }) {
-    if (channelId !== MODERATION_CHANNEL_ID) {
-        return { allowed: false, message: `Moderation commands can only be used in <#${MODERATION_CHANNEL_ID}>.` };
+function isModerationChannel({ channelId, channelName }) {
+    return channelId === MODERATION_CHANNEL_ID || ADDITIONAL_MODERATION_CHANNEL_NAMES.has(channelName);
+}
+
+function authorizeModerationCommand({ userId, roleIds, channelId, channelName }) {
+    if (!isModerationChannel({ channelId, channelName })) {
+        const additionalChannels = [...ADDITIONAL_MODERATION_CHANNEL_NAMES]
+            .map(name => `#${name}`)
+            .join(', ');
+        return {
+            allowed: false,
+            message: `Moderation commands can only be used in <#${MODERATION_CHANNEL_ID}>, ${additionalChannels}.`
+        };
     }
 
     const isNamedOwner = MODERATION_USER_IDS.has(userId);
@@ -334,6 +349,7 @@ function formatModerationState(playerId, state, environment) {
 }
 
 module.exports = {
+    ADDITIONAL_MODERATION_CHANNEL_NAMES,
     MODERATION_CHANNEL_ID,
     MODERATION_COMMAND_NAMES,
     MODERATION_ROLE_ID,
@@ -343,5 +359,6 @@ module.exports = {
     decodeCloudSaveValue,
     formatModerationState,
     getNewYorkMidnightUtc,
+    isModerationChannel,
     parseEnvironment
 };

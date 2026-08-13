@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
+    ADDITIONAL_MODERATION_CHANNEL_NAMES,
     MODERATION_CHANNEL_ID,
     MODERATION_ROLE_ID,
     UnityModerationClient,
@@ -32,7 +33,7 @@ function jsonResponse(payload, status = 200) {
     });
 }
 
-test('moderation authorization requires both the channel and an approved identity or role', () => {
+test('moderation authorization requires both an approved channel and an approved identity or role', () => {
     assert.equal(authorizeModerationCommand({
         userId: PETER_ID,
         roleIds: [],
@@ -45,10 +46,20 @@ test('moderation authorization requires both the channel and an approved identit
         channelId: MODERATION_CHANNEL_ID
     }).allowed, true);
 
+    for (const channelName of ADDITIONAL_MODERATION_CHANNEL_NAMES) {
+        assert.equal(authorizeModerationCommand({
+            userId: PETER_ID,
+            roleIds: [],
+            channelId: 'forum-post-or-channel-id',
+            channelName
+        }).allowed, true, `expected #${channelName} to allow moderation commands`);
+    }
+
     assert.equal(authorizeModerationCommand({
         userId: PETER_ID,
         roleIds: [],
-        channelId: 'wrong-channel'
+        channelId: 'wrong-channel',
+        channelName: 'general'
     }).allowed, false);
 
     assert.equal(authorizeModerationCommand({
