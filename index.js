@@ -29,6 +29,15 @@ const {
     parseDiscordMessageLink,
     summarizeMessageVisibility
 } = require('./message-inspection');
+const {
+    ALERT_CONFIG_MARKER,
+    deserializeAlertRules,
+    findMatchingAlertRules,
+    removeAlertRule,
+    ruleKey,
+    serializeAlertRules,
+    upsertAlertRule
+} = require('./alert-rules');
 
 // Validate required environment variables
 if (!process.env.DISCORD_TOKEN) {
@@ -133,6 +142,12 @@ const diagnostics = {
 const processingMessageIds = new Set();
 const successfulCrossPosts = new Set();
 const gatewayLogState = new Map();
+const alertRulesByGuild = new Map();
+const alertConfigMessagesByGuild = new Map();
+const alertLastTriggeredAt = new Map();
+
+const ALERT_CONFIG_CHANNEL_NAME = 'contestbot-config';
+const UNITY_ALERT_AUTHOR_ID = '1537094952620785827';
 
 const RETRYABLE_DISCORD_ERROR_CODES = new Set([
     0,
@@ -166,6 +181,67 @@ function describeSources(route) {
 function describeTarget(route) {
     if (route.targetChannelId) return `<#${route.targetChannelId}>`;
     return route.targetChannelName ? `#${route.targetChannelName}` : '*not set*';
+}
+
+async function findAlertConfigChannel(guild) {
+    let channel = guild.channels.cache.find(candidate =>
+        candidate.name === ALERT_CONFIG_CHANNEL_NAME && candidate.isTextBased?.() && !candidate.isThread?.()
+    );
+    if (channel) return channel;
+
+    const channels = await guild.channels.fetch();
+    channel = channels.find(candidate =>
+        candidate?.name === ALERT_CONFIG_CHANNEL_NAME && candidate.isTextBased?.() && !candidate.isThread?.()
+    );
+    return channel ?? null;
+}
+
+async function loadGuildAlertRules(guild) {
+    const channel = await findAlertConfigChannel(guild);
+    if (!channel) {
+        alertRulesByGuild.set(guild.id, []);
+        alertConfigMessagesByGuild.delete(guild.id);
+        return [];
+    }
+
+    const messages = await channel.messages.fetch({ limit: 100 });
+    const configMessage = messages.find(message =>
+        message.author.id === client.user.id && message.content.startsWith(ALERT_CONFIG_MARKER)
+    );
+    const rules = configMessage
+        ? deserializeAlertRules(configMessage.content.slice(ALERT_CONFIG_MARKER.length).trim())
+        : [];
+
+    alertRulesByGuild.set(guild.id, rules);
+    if (configMessage) alertConfigMessagesByGuild.set(guild.id, configMessage);
+    return rules;
+}
+
+async function ensureGuildAlertRules(guild) {
+    return alertRulesByGuild.has(guild.id)
+        ? alertRulesByGuild.get(guild.id)
+        : loadGuildAlertRules(guild);
+}
+
+async function saveGuildAlertRules(guild, rules) {
+    const channel = await findAlertConfigChannel(guild);
+    if (!channel) {
+        throw new Error(`Create a private #${ALERT_CONFIG_CHANNEL_NAME} channel that ContestBot can read and write.`);
+    }
+
+    const payload = {
+        content: `${ALERT_CONFIG_MARKER}\n${serializeAlertRules(rules)}`,
+        allowedMentions: { parse: [] }
+    };
+    let configMessage = alertConfigMessagesByGuild.get(guild.id);
+    if (configMessage) {
+        configMessage = await configMessage.edit(payload);
+    } else {
+        configMessage = await channel.send(payload);
+    }
+
+    alertRulesByGuild.set(guild.id, rules);
+    alertConfigMessagesByGuild.set(guild.id, configMessage);
 }
 
 function logGatewayEvent(key, logFn, message, details = {}) {
@@ -405,6 +481,53 @@ const commands = [
                 .setRequired(true)),
 
     new SlashCommandBuilder()
+        .setName('alert-add')
+        .setDescription('Ping a user when a phrase appears in a Unity alert in this channel (Admin only)')
+        .addStringOption(option =>
+            option.setName('phrase')
+                .setDescription('Case-insensitive phrase to match in the visible Unity alert text')
+                .setMinLength(2)
+                .setMaxLength(100)
+                .setRequired(true))
+        .addUserOption(option =>
+            option.setName('recipient')
+                .setDescription('User to ping when the phrase matches')
+                .setRequired(true))
+        .addIntegerOption(option =>
+            option.setName('cooldown-minutes')
+                .setDescription('Minimum minutes between pings for this rule (default: 10, 0 disables)')
+                .setMinValue(0)
+                .setMaxValue(1440)
+                .setRequired(false)),
+
+    new SlashCommandBuilder()
+        .setName('alert-remove')
+        .setDescription('Remove a Unity alert phrase for a user in this channel (Admin only)')
+        .addStringOption(option =>
+            option.setName('phrase')
+                .setDescription('The phrase used when the alert was added')
+                .setMinLength(2)
+                .setMaxLength(100)
+                .setRequired(true))
+        .addUserOption(option =>
+            option.setName('recipient')
+                .setDescription('User whose alert rule should be removed')
+                .setRequired(true)),
+
+    new SlashCommandBuilder()
+        .setName('alert-list')
+        .setDescription('List Unity alert rules for this server (Admin only)'),
+
+    new SlashCommandBuilder()
+        .setName('alert-test')
+        .setDescription('Preview alert-rule matches for an existing Unity message without pinging (Admin only)')
+        .addStringOption(option =>
+            option.setName('message-link')
+                .setDescription('Use Copy Message Link on the Unity message to test')
+                .setMaxLength(300)
+                .setRequired(true)),
+
+    new SlashCommandBuilder()
         .setName('cleanup-old-threads')
         .setDescription('Delete threads in #raw-submissions older than N days (Admin only)')
         .addBooleanOption(option =>
@@ -538,6 +661,17 @@ client.once('ready', async () => {
     // Register slash commands
     await registerCommands();
 
+    for (const guild of client.guilds.cache.values()) {
+        try {
+            const rules = await loadGuildAlertRules(guild);
+            if (rules.length > 0) {
+                console.log(`Loaded ${rules.length} Unity alert rule(s) for ${guild.name}`);
+            }
+        } catch (error) {
+            console.error(`Failed to load Unity alert rules for ${guild.name}:`, error);
+        }
+    }
+
     // Automatic thread limit enforcement: check weekly.
     // If active threads in #raw-submissions hit 750, delete oldest until count reaches 500.
     if (process.env.RAW_SUBMISSIONS_CHANNEL_ID) {
@@ -589,6 +723,43 @@ const server = http.createServer((req, res) => {
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {
     console.log(`Health check server running on port ${PORT}`);
+});
+
+client.on('messageCreate', async message => {
+    if (!message.guild || message.author?.id !== UNITY_ALERT_AUTHOR_ID) return;
+
+    try {
+        const rules = await ensureGuildAlertRules(message.guild);
+        const matches = findMatchingAlertRules(rules, message);
+        if (matches.length === 0) return;
+
+        const now = Date.now();
+        const eligibleByRecipient = new Map();
+        for (const rule of matches) {
+            const lastTriggeredAt = alertLastTriggeredAt.get(ruleKey(rule)) ?? 0;
+            const cooldownMs = rule.cooldownMinutes * 60 * 1000;
+            if (cooldownMs > 0 && now - lastTriggeredAt < cooldownMs) continue;
+
+            const recipientRules = eligibleByRecipient.get(rule.recipientId) ?? [];
+            recipientRules.push(rule);
+            eligibleByRecipient.set(rule.recipientId, recipientRules);
+        }
+
+        for (const [recipientId, recipientRules] of eligibleByRecipient) {
+            const phrases = recipientRules
+                .map(rule => `\`${rule.phrase.replaceAll('`', 'ˋ')}\``)
+                .join(', ');
+            await message.reply({
+                content: `🔔 <@${recipientId}> matched Unity alert ${phrases}.`,
+                allowedMentions: { parse: [], users: [recipientId], repliedUser: false }
+            });
+            for (const rule of recipientRules) {
+                alertLastTriggeredAt.set(ruleKey(rule), now);
+            }
+        }
+    } catch (error) {
+        console.error('Failed to process Unity alert message:', error);
+    }
 });
 
 client.on('messageReactionAdd', async (reaction, user) => {
@@ -904,6 +1075,146 @@ client.on('interactionCreate', async interaction => {
                 const summary = summarizeMessageVisibility(sourceMessage);
                 await interaction.editReply({
                     content: formatMessageInspection(summary),
+                    allowedMentions: { parse: [] }
+                });
+                break;
+            }
+
+            case 'alert-add': {
+                if (!isAdmin || !interaction.guild) {
+                    await interaction.reply({
+                        content: '❌ This command requires server administrator permissions.',
+                        ephemeral: true
+                    });
+                    return;
+                }
+
+                const phrase = interaction.options.getString('phrase', true).trim();
+                const recipient = interaction.options.getUser('recipient', true);
+                const cooldownMinutes = interaction.options.getInteger('cooldown-minutes') ?? 10;
+                if (recipient.bot) {
+                    await interaction.reply({ content: '❌ Alert recipients must be people, not bots.', ephemeral: true });
+                    return;
+                }
+
+                const currentRules = await ensureGuildAlertRules(interaction.guild);
+                const result = upsertAlertRule(currentRules, {
+                    channelId: interaction.channelId,
+                    recipientId: recipient.id,
+                    phrase,
+                    cooldownMinutes
+                });
+                await saveGuildAlertRules(interaction.guild, result.rules);
+                const action = result.created ? 'added' : 'updated';
+                await interaction.reply({
+                    content:
+                        `✅ Alert ${action}: ping <@${recipient.id}> when **${phrase}** appears in ` +
+                        `<#${interaction.channelId}> (cooldown: ${cooldownMinutes} minute${cooldownMinutes === 1 ? '' : 's'}).`,
+                    ephemeral: true,
+                    allowedMentions: { parse: [] }
+                });
+                break;
+            }
+
+            case 'alert-remove': {
+                if (!isAdmin || !interaction.guild) {
+                    await interaction.reply({
+                        content: '❌ This command requires server administrator permissions.',
+                        ephemeral: true
+                    });
+                    return;
+                }
+
+                const phrase = interaction.options.getString('phrase', true).trim();
+                const recipient = interaction.options.getUser('recipient', true);
+                const currentRules = await ensureGuildAlertRules(interaction.guild);
+                const result = removeAlertRule(currentRules, {
+                    channelId: interaction.channelId,
+                    recipientId: recipient.id,
+                    phrase
+                });
+                if (!result.removed) {
+                    await interaction.reply({
+                        content: `❌ No matching alert exists for <@${recipient.id}> and **${phrase}** in this channel.`,
+                        ephemeral: true,
+                        allowedMentions: { parse: [] }
+                    });
+                    return;
+                }
+
+                await saveGuildAlertRules(interaction.guild, result.rules);
+                await interaction.reply({
+                    content: `✅ Removed the **${phrase}** alert for <@${recipient.id}> from this channel.`,
+                    ephemeral: true,
+                    allowedMentions: { parse: [] }
+                });
+                break;
+            }
+
+            case 'alert-list': {
+                if (!isAdmin || !interaction.guild) {
+                    await interaction.reply({
+                        content: '❌ This command requires server administrator permissions.',
+                        ephemeral: true
+                    });
+                    return;
+                }
+
+                const rules = await ensureGuildAlertRules(interaction.guild);
+                const lines = rules.map((rule, index) =>
+                    `${index + 1}. <#${rule.channelId}> — **${rule.phrase}** → <@${rule.recipientId}> ` +
+                    `(cooldown: ${rule.cooldownMinutes}m)`
+                );
+                await interaction.reply({
+                    content: lines.length > 0
+                        ? `🔔 **Unity alert rules**\n${lines.join('\n')}`.slice(0, 1900)
+                        : '🔔 No Unity alert rules are configured for this server.',
+                    ephemeral: true,
+                    allowedMentions: { parse: [] }
+                });
+                break;
+            }
+
+            case 'alert-test': {
+                if (!isAdmin || !interaction.guild) {
+                    await interaction.reply({
+                        content: '❌ This command requires server administrator permissions.',
+                        ephemeral: true
+                    });
+                    return;
+                }
+
+                const location = parseDiscordMessageLink(
+                    interaction.options.getString('message-link', true)
+                );
+                if (location.guildId !== interaction.guildId) {
+                    await interaction.reply({
+                        content: '❌ The message must be in the same server where you run this command.',
+                        ephemeral: true
+                    });
+                    return;
+                }
+
+                await interaction.deferReply({ ephemeral: true });
+                const sourceChannel = await client.channels.fetch(location.channelId);
+                if (!sourceChannel?.isTextBased?.() || !sourceChannel.messages?.fetch) {
+                    throw new Error('That link does not point to a readable text channel.');
+                }
+                const sourceMessage = await sourceChannel.messages.fetch(location.messageId);
+                const rules = await ensureGuildAlertRules(interaction.guild);
+                const matches = findMatchingAlertRules(rules, sourceMessage);
+                const sourceWarning = sourceMessage.author.id === UNITY_ALERT_AUTHOR_ID
+                    ? '✅ Source is the verified Unity app.'
+                    : '⚠️ Source is not the verified Unity app, so live alerting would ignore it.';
+                const matchLines = matches.map(rule =>
+                    `• **${rule.phrase}** → <@${rule.recipientId}> (${rule.cooldownMinutes}m cooldown)`
+                );
+                await interaction.editReply({
+                    content:
+                        `${sourceWarning}\n` +
+                        (matchLines.length > 0
+                            ? `✅ Would match ${matches.length} rule(s):\n${matchLines.join('\n')}`
+                            : 'No configured alert rules match this message.'),
                     allowedMentions: { parse: [] }
                 });
                 break;
