@@ -24,6 +24,11 @@ const {
     formatModerationState,
     isModerationChannel
 } = require('./moderation');
+const {
+    formatMessageInspection,
+    parseDiscordMessageLink,
+    summarizeMessageVisibility
+} = require('./message-inspection');
 
 // Validate required environment variables
 if (!process.env.DISCORD_TOKEN) {
@@ -389,6 +394,15 @@ const commands = [
     new SlashCommandBuilder()
         .setName('status')
         .setDescription('Show bot status and configuration'),
+
+    new SlashCommandBuilder()
+        .setName('inspect-message')
+        .setDescription('Verify that ContestBot can read a Discord message and its embeds (Admin only)')
+        .addStringOption(option =>
+            option.setName('message-link')
+                .setDescription('Use Copy Message Link on the message to inspect')
+                .setMaxLength(300)
+                .setRequired(true)),
 
     new SlashCommandBuilder()
         .setName('cleanup-old-threads')
@@ -857,6 +871,40 @@ client.on('interactionCreate', async interaction => {
                 await interaction.reply({
                     content: `📍 Current cross-post targets:\n${lines.join('\n')}`,
                     ephemeral: true
+                });
+                break;
+            }
+
+            case 'inspect-message': {
+                if (!isAdmin) {
+                    await interaction.reply({
+                        content: '❌ This command requires administrator permissions.',
+                        ephemeral: true
+                    });
+                    return;
+                }
+
+                const messageLink = interaction.options.getString('message-link', true);
+                const location = parseDiscordMessageLink(messageLink);
+                if (location.guildId !== interaction.guildId) {
+                    await interaction.reply({
+                        content: '❌ The message must be in the same server where you run this command.',
+                        ephemeral: true
+                    });
+                    return;
+                }
+
+                await interaction.deferReply({ ephemeral: true });
+                const sourceChannel = await client.channels.fetch(location.channelId);
+                if (!sourceChannel?.isTextBased?.() || !sourceChannel.messages?.fetch) {
+                    throw new Error('That link does not point to a readable text channel.');
+                }
+
+                const sourceMessage = await sourceChannel.messages.fetch(location.messageId);
+                const summary = summarizeMessageVisibility(sourceMessage);
+                await interaction.editReply({
+                    content: formatMessageInspection(summary),
+                    allowedMentions: { parse: [] }
                 });
                 break;
             }
