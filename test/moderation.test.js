@@ -10,6 +10,7 @@ const {
     getNewYorkMidnightUtc,
     parseEnvironment
 } = require('../moderation');
+const { DOODLE_BOARDERS_GUILD_ID, DOODLE_BOARD_DEVS_GUILD_ID } = require('../guilds');
 
 const PETER_ID = '213304642925363202';
 const PLAYER_ID = 'testUnityPlayer123';
@@ -37,12 +38,14 @@ test('moderation authorization requires both an approved channel and an approved
     assert.equal(authorizeModerationCommand({
         userId: PETER_ID,
         roleIds: [],
+        guildId: DOODLE_BOARDERS_GUILD_ID,
         channelId: MODERATION_CHANNEL_ID
     }).allowed, true);
 
     assert.equal(authorizeModerationCommand({
         userId: 'someone-else',
         roleIds: [MODERATION_ROLE_ID],
+        guildId: DOODLE_BOARDERS_GUILD_ID,
         channelId: MODERATION_CHANNEL_ID
     }).allowed, true);
 
@@ -50,6 +53,7 @@ test('moderation authorization requires both an approved channel and an approved
         assert.equal(authorizeModerationCommand({
             userId: PETER_ID,
             roleIds: [],
+            guildId: DOODLE_BOARDERS_GUILD_ID,
             channelId: 'forum-post-or-channel-id',
             channelName
         }).allowed, true, `expected #${channelName} to allow moderation commands`);
@@ -58,6 +62,7 @@ test('moderation authorization requires both an approved channel and an approved
     assert.equal(authorizeModerationCommand({
         userId: PETER_ID,
         roleIds: [],
+        guildId: DOODLE_BOARDERS_GUILD_ID,
         channelId: 'wrong-channel',
         channelName: 'general'
     }).allowed, false);
@@ -65,8 +70,17 @@ test('moderation authorization requires both an approved channel and an approved
     assert.equal(authorizeModerationCommand({
         userId: 'someone-else',
         roleIds: [],
+        guildId: DOODLE_BOARDERS_GUILD_ID,
         channelId: MODERATION_CHANNEL_ID
     }).allowed, false);
+
+    assert.equal(authorizeModerationCommand({
+        userId: PETER_ID,
+        roleIds: [MODERATION_ROLE_ID],
+        guildId: DOODLE_BOARD_DEVS_GUILD_ID,
+        channelId: MODERATION_CHANNEL_ID,
+        channelName: 'raw-submissions'
+    }).allowed, false, 'the same authorized identity and channel name must fail in another server');
 });
 
 test('ban-until dates become midnight America/New_York across EST and EDT', () => {

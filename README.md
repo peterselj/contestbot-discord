@@ -20,6 +20,10 @@ A Discord bot that cross-posts approved content from source channels to target c
 
 ## Commands
 
+Commands are registered per server. Doodle Boarders receives the contest-routing, cleanup, status,
+and moderation commands. Doodle Board Devs receives the Unity message-inspection and alert commands.
+The bot also enforces these exact server IDs at runtime.
+
 - `/set-star-target <channel>` - Change the ⭐ target (admin only; typically updated monthly)
 - `/set-thumbs-target <channel>` - Change the 👍 target (admin only)
 - `/set-picasso-target <channel>` - Change the 🎨 Picasso target (admin only; typically updated monthly)
@@ -78,6 +82,23 @@ Bot settings are stored in `config.json`:
 - `adminUserIds`: Array of Discord user IDs with admin access
 
 An old flat-format `config.json` is migrated to the routes format automatically on startup.
+
+### Unity error alerts
+
+ContestBot can match case-insensitive phrases in messages from the verified Unity app, including
+plain text and visible embed titles, descriptions, field names, and field values. Alert rules are
+stored in a bot-authored message in a private `#contestbot-config` channel so they survive service
+restarts and deployments.
+
+Run alert commands in the channel containing the Unity notifications:
+
+- `/alert-add phrase:<text> recipient:<user> cooldown-minutes:<optional>`
+- `/alert-remove phrase:<text> recipient:<user>`
+- `/alert-list`
+- `/alert-test message-link:<link>` (previews matches without pinging)
+
+Alert management is restricted to server administrators (or user IDs listed in `adminUserIds`).
+The default cooldown is 10 minutes; set it to `0` to ping on every matching Unity message.
 
 ## Tech Stack
 
