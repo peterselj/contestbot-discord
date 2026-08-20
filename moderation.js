@@ -1,4 +1,5 @@
 const { randomUUID } = require('crypto');
+const { DOODLE_BOARDERS_GUILD_ID } = require('./guilds');
 
 const UNITY_PROJECT_ID = '78bb0c7c-645b-4cb2-ae06-d51d5c93420b';
 const UNITY_ENVIRONMENT_IDS = {
@@ -43,12 +44,17 @@ function normalizeRoleIds(roleIds) {
     return [];
 }
 
-function isModerationChannel({ channelId, channelName }) {
-    return channelId === MODERATION_CHANNEL_ID || ADDITIONAL_MODERATION_CHANNEL_NAMES.has(channelName);
+function isModerationChannel({ guildId, channelId, channelName }) {
+    return guildId === DOODLE_BOARDERS_GUILD_ID &&
+        (channelId === MODERATION_CHANNEL_ID || ADDITIONAL_MODERATION_CHANNEL_NAMES.has(channelName));
 }
 
-function authorizeModerationCommand({ userId, roleIds, channelId, channelName }) {
-    if (!isModerationChannel({ channelId, channelName })) {
+function authorizeModerationCommand({ userId, roleIds, guildId, channelId, channelName }) {
+    if (guildId !== DOODLE_BOARDERS_GUILD_ID) {
+        return { allowed: false, message: 'Moderation commands are only available in Doodle Boarders.' };
+    }
+
+    if (!isModerationChannel({ guildId, channelId, channelName })) {
         const additionalChannels = [...ADDITIONAL_MODERATION_CHANNEL_NAMES]
             .map(name => `#${name}`)
             .join(', ');

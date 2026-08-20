@@ -38,6 +38,11 @@ const {
     serializeAlertRules,
     upsertAlertRule
 } = require('./alert-rules');
+const {
+    commandAllowedInGuild,
+    DOODLE_BOARDERS_GUILD_ID,
+    DOODLE_BOARD_DEVS_GUILD_ID
+} = require('./guilds');
 
 // Validate required environment variables
 if (!process.env.DISCORD_TOKEN) {
@@ -458,7 +463,7 @@ const moderationCommands = [
     ))
 ];
 
-const commands = [
+const doodleBoardCommands = [
     setTargetCommand('set-star-target', config.routes.star.emoji),
     setTargetCommand('set-thumbs-target', config.routes.thumbs.emoji),
     setTargetCommand('set-picasso-target', config.routes.picasso.emoji),
@@ -471,6 +476,21 @@ const commands = [
         .setName('status')
         .setDescription('Show bot status and configuration'),
 
+    new SlashCommandBuilder()
+        .setName('cleanup-old-threads')
+        .setDescription('Delete threads in #raw-submissions older than N days (Admin only)')
+        .addBooleanOption(option =>
+            option.setName('dry_run')
+                .setDescription('Preview only, no deletions. Default: true')
+                .setRequired(false))
+        .addIntegerOption(option =>
+            option.setName('days_old')
+                .setDescription('Delete threads older than this many days. Default: 45')
+                .setRequired(false)),
+    ...moderationCommands,
+];
+
+const doodleBoardDevsCommands = [
     new SlashCommandBuilder()
         .setName('inspect-message')
         .setDescription('Verify that ContestBot can read a Discord message and its embeds (Admin only)')
@@ -526,19 +546,6 @@ const commands = [
                 .setDescription('Use Copy Message Link on the Unity message to test')
                 .setMaxLength(300)
                 .setRequired(true)),
-
-    new SlashCommandBuilder()
-        .setName('cleanup-old-threads')
-        .setDescription('Delete threads in #raw-submissions older than N days (Admin only)')
-        .addBooleanOption(option =>
-            option.setName('dry_run')
-                .setDescription('Preview only, no deletions. Default: true')
-                .setRequired(false))
-        .addIntegerOption(option =>
-            option.setName('days_old')
-                .setDescription('Delete threads older than this many days. Default: 45')
-                .setRequired(false)),
-    ...moderationCommands,
 ];
 
 // Register slash commands
@@ -547,12 +554,21 @@ async function registerCommands() {
         const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN.trim());
         console.log('Started refreshing application (/) commands.');
 
+        // Remove legacy global commands so each server only sees its command family.
         await rest.put(
             Routes.applicationCommands(process.env.CLIENT_ID),
-            { body: commands.map(command => command.toJSON()) },
+            { body: [] },
+        );
+        await rest.put(
+            Routes.applicationGuildCommands(process.env.CLIENT_ID, DOODLE_BOARDERS_GUILD_ID),
+            { body: doodleBoardCommands.map(command => command.toJSON()) },
+        );
+        await rest.put(
+            Routes.applicationGuildCommands(process.env.CLIENT_ID, DOODLE_BOARD_DEVS_GUILD_ID),
+            { body: doodleBoardDevsCommands.map(command => command.toJSON()) },
         );
 
-        console.log('Successfully reloaded application (/) commands.');
+        console.log('Successfully registered guild-scoped application (/) commands.');
     } catch (error) {
         console.error('Error registering commands:', error);
     }
@@ -563,6 +579,9 @@ async function registerCommands() {
 // Only acts on active threads — archived threads don't count toward Discord's 1000-thread limit.
 async function enforceThreadLimit(channelId, triggerAt, targetCount) {
     const channel = await client.channels.fetch(channelId);
+    if (channel.guild?.id !== DOODLE_BOARDERS_GUILD_ID) {
+        throw new Error('Thread-limit enforcement target is not in Doodle Boarders.');
+    }
     const activeResult = await channel.guild.channels.fetchActiveThreads();
     const activeThreads = [...activeResult.threads.values()]
         .filter(t => t.parentId === channelId);
@@ -596,6 +615,9 @@ async function enforceThreadLimit(channelId, triggerAt, targetCount) {
 async function deleteOldThreads(channelId, daysOld, dryRun) {
     const cutoff = new Date(Date.now() - daysOld * 24 * 60 * 60 * 1000);
     const channel = await client.channels.fetch(channelId);
+    if (channel.guild?.id !== DOODLE_BOARDERS_GUILD_ID) {
+        throw new Error('Thread cleanup target is not in Doodle Boarders.');
+    }
     const allThreads = [];
 
     // Fetch active threads (guild-wide, then filter to this channel)
@@ -661,15 +683,18 @@ client.once('ready', async () => {
     // Register slash commands
     await registerCommands();
 
-    for (const guild of client.guilds.cache.values()) {
+    const alertGuild = client.guilds.cache.get(DOODLE_BOARD_DEVS_GUILD_ID);
+    if (alertGuild) {
         try {
-            const rules = await loadGuildAlertRules(guild);
+            const rules = await loadGuildAlertRules(alertGuild);
             if (rules.length > 0) {
-                console.log(`Loaded ${rules.length} Unity alert rule(s) for ${guild.name}`);
+                console.log(`Loaded ${rules.length} Unity alert rule(s) for ${alertGuild.name}`);
             }
         } catch (error) {
-            console.error(`Failed to load Unity alert rules for ${guild.name}:`, error);
+            console.error(`Failed to load Unity alert rules for ${alertGuild.name}:`, error);
         }
+    } else {
+        console.warn('Doodle Board Devs is unavailable; Unity alert rules were not loaded.');
     }
 
     // Automatic thread limit enforcement: check weekly.
@@ -726,7 +751,10 @@ server.listen(PORT, () => {
 });
 
 client.on('messageCreate', async message => {
-    if (!message.guild || message.author?.id !== UNITY_ALERT_AUTHOR_ID) return;
+    if (
+        message.guild?.id !== DOODLE_BOARD_DEVS_GUILD_ID ||
+        message.author?.id !== UNITY_ALERT_AUTHOR_ID
+    ) return;
 
     try {
         const rules = await ensureGuildAlertRules(message.guild);
@@ -792,6 +820,8 @@ client.on('messageReactionAdd', async (reaction, user) => {
             return;
         }
     }
+
+    if (message.guild?.id !== DOODLE_BOARDERS_GUILD_ID) return;
 
     const sourceChannel = message.channel;
     
@@ -941,10 +971,20 @@ client.on('interactionCreate', async interaction => {
         const isAdmin = config.adminUserIds.includes(user.id) ||
             interaction.memberPermissions?.has(PermissionFlagsBits.Administrator);
 
+        if (!commandAllowedInGuild(commandName, interaction.guildId)) {
+            await interaction.reply({
+                content: '❌ This command is not available in this server.',
+                ephemeral: true,
+                allowedMentions: { parse: [] }
+            });
+            return;
+        }
+
         if (MODERATION_COMMAND_NAMES.has(commandName)) {
             // Slash commands used in forum posts have the post as their channel;
             // authorize against the parent forum's name in that case.
             const moderationChannel = {
+                guildId: interaction.guildId,
                 channelId: interaction.channelId,
                 channelName: interaction.channel?.isThread?.()
                     ? interaction.channel.parent?.name

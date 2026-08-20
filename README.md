@@ -20,6 +20,10 @@ A Discord bot that cross-posts approved content from source channels to target c
 
 ## Commands
 
+Commands are registered per server. Doodle Boarders receives the contest-routing, cleanup, status,
+and moderation commands. Doodle Board Devs receives the Unity message-inspection and alert commands.
+The bot also enforces these exact server IDs at runtime.
+
 - `/set-star-target <channel>` - Change the ⭐ target (admin only; typically updated monthly)
 - `/set-thumbs-target <channel>` - Change the 👍 target (admin only)
 - `/set-picasso-target <channel>` - Change the 🎨 Picasso target (admin only; typically updated monthly)
