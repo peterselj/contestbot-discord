@@ -72,14 +72,14 @@ The Unity credentials must stay in Render's secret environment settings and must
 ## 🛠️ Troubleshooting & Maintenance
 
 ### Bot Seems Unresponsive?
-**Quick Wake-Up:** Visit `https://contestbot-discord.onrender.com/health` in your browser
+**Quick Wake-Up:** Visit `https://contestbot-discord-1.onrender.com/health` in your browser
 - This immediately wakes up the service if it's sleeping
 - You should see JSON with bot status and uptime
 
 ### Prevent Sleep (Recommended)
 **Set up UptimeRobot monitoring:**
 1. Go to [uptimerobot.com](https://uptimerobot.com) (free account)
-2. Add monitor: `https://contestbot-discord.onrender.com/health`
+2. Add monitor: `https://contestbot-discord-1.onrender.com/health`
 3. Set interval: **5 minutes**
 4. This keeps your bot awake 24/7 automatically!
 
@@ -88,6 +88,15 @@ The Unity credentials must stay in Render's secret environment settings and must
 2. **Visit UptimeRobot** to see monitoring status
 3. **Check bot logs** in Render for error messages
 4. **Test manually** by visiting `/health` endpoint
+
+### Configuration persistence warning
+
+Route targets changed with `/set-star-target`, `/set-thumbs-target`, or `/set-picasso-target` are
+written to Render's local `config.json` and can revert to the committed defaults after a restart or
+deployment. Re-check `/get-targets` after every restart until route settings use durable storage.
+
+Unity alert rules do not have this limitation: they are stored in the private
+`#contestbot-config` Discord channel and are loaded again at startup.
 
 ### Normal Operation Signs:
 - `/health` returns: `{"status":"healthy","bot":"ContestBot#0216",...}`

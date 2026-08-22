@@ -96,6 +96,26 @@ test('environment selection rejects an implicit or unknown Unity target', () => 
     assert.throws(() => parseEnvironment(undefined), /must be set/);
 });
 
+test('Unity credentials are trimmed before Basic authorization is constructed', async () => {
+    let authorization;
+    const client = new UnityModerationClient({
+        environment: 'dev',
+        keyId: '  key-id\n',
+        secret: '\tsecret  ',
+        fetchImpl: async (url, options) => {
+            authorization = options.headers.Authorization;
+            return jsonResponse(cloudState());
+        }
+    });
+
+    await client.readState(PLAYER_ID);
+
+    assert.equal(
+        Buffer.from(authorization.slice('Basic '.length), 'base64').toString('utf8'),
+        'key-id:secret'
+    );
+});
+
 test('a moderation write uses the enforced key, verifies it, and emits the approved audit shape', async () => {
     const calls = [];
     const fetchImpl = async (url, options = {}) => {

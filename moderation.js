@@ -148,10 +148,12 @@ function parseExpiry(value) {
 }
 
 function basicAuthorization(keyId, secret) {
-    if (!keyId || !secret) {
+    const normalizedKeyId = typeof keyId === 'string' ? keyId.trim() : '';
+    const normalizedSecret = typeof secret === 'string' ? secret.trim() : '';
+    if (!normalizedKeyId || !normalizedSecret) {
         throw new Error('Unity service-account credentials are not configured.');
     }
-    return `Basic ${Buffer.from(`${keyId}:${secret}`, 'utf8').toString('base64')}`;
+    return `Basic ${Buffer.from(`${normalizedKeyId}:${normalizedSecret}`, 'utf8').toString('base64')}`;
 }
 
 function canonicalAction(commandName) {
@@ -172,12 +174,21 @@ function formatAuditValue(value) {
 }
 
 class UnityModerationClient {
-    constructor({ environment, keyId, secret, fetchImpl = fetch, now = () => new Date(), uuid = randomUUID }) {
+    constructor({
+        environment,
+        keyId,
+        secret,
+        fetchImpl = fetch,
+        now = () => new Date(),
+        uuid = randomUUID,
+        onStage = () => {}
+    }) {
         this.environment = parseEnvironment(environment);
         this.authorization = basicAuthorization(keyId, secret);
         this.fetch = fetchImpl;
         this.now = now;
         this.uuid = uuid;
+        this.onStage = onStage;
     }
 
     playerItemsUrl(playerId, keys = []) {
@@ -269,7 +280,9 @@ class UnityModerationClient {
     }
 
     async applyCommand({ commandName, playerId, date, days, reason }) {
+        this.onStage('pre-read-start');
         const before = await this.readState(playerId);
+        this.onStage('pre-read-complete');
         let key;
         let value;
 
@@ -306,10 +319,14 @@ class UnityModerationClient {
         }
 
         const previousValue = before[key];
+        this.onStage('write-start', { key });
         await this.writeKey(playerId, key, value);
+        this.onStage('write-accepted', { key });
         let after;
         try {
+            this.onStage('verification-read-start', { key });
             after = await this.readState(playerId);
+            this.onStage('verification-read-complete', { key });
         } catch (error) {
             throw new Error(
                 `Cloud Save accepted the write, but read-back failed. Do not retry this command; ` +
@@ -325,6 +342,7 @@ class UnityModerationClient {
 
         let analyticsWarning = null;
         try {
+            this.onStage('analytics-start');
             await this.emitAdjustmentEvent({
                 playerId,
                 oculusId: after.oculusId || before.oculusId,
@@ -333,8 +351,10 @@ class UnityModerationClient {
                 newValue: value,
                 reason
             });
+            this.onStage('analytics-complete');
         } catch (error) {
             analyticsWarning = error.message;
+            this.onStage('analytics-warning', { error: error.message });
         }
 
         return { before, after, key, value, previousValue, analyticsWarning };

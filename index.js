@@ -1004,21 +1004,39 @@ client.on('interactionCreate', async interaction => {
                 return;
             }
 
+            const moderationLogContext = {
+                commandName,
+                interactionId: interaction.id,
+                userId: user.id
+            };
+            const logModerationStage = (stage, details = {}) => {
+                console.log(`Moderation /${commandName} stage: ${stage}`, {
+                    ...moderationLogContext,
+                    ...details
+                });
+            };
+            logModerationStage('defer-start');
             await interaction.deferReply();
+            logModerationStage('defer-complete');
             const environment = process.env.UNITY_ENVIRONMENT;
             const moderationClient = new UnityModerationClient({
                 environment,
                 keyId: process.env.UGS_CLI_SERVICE_KEY_ID,
-                secret: process.env.UGS_CLI_SERVICE_SECRET_KEY
+                secret: process.env.UGS_CLI_SERVICE_SECRET_KEY,
+                onStage: logModerationStage
             });
             const playerId = interaction.options.getString('player-id', true).trim();
 
             if (commandName === 'ban-status') {
+                logModerationStage('status-read-start');
                 const state = await moderationClient.readState(playerId);
+                logModerationStage('status-read-complete');
+                logModerationStage('reply-start');
                 await interaction.editReply({
                     content: `✅ Ban status read successfully.\n${formatModerationState(playerId, state, environment)}`,
                     allowedMentions: { parse: [] }
                 });
+                logModerationStage('reply-complete');
                 return;
             }
 
@@ -1034,6 +1052,7 @@ client.on('interactionCreate', async interaction => {
             const warning = result.analyticsWarning
                 ? '\n⚠️ Cloud Save was verified, but the Analytics audit event failed.'
                 : '';
+            logModerationStage('reply-start', { cloudSaveVerified: true });
             await interaction.editReply({
                 content:
                     `✅ /${commandName} completed and verified.\n` +
@@ -1041,6 +1060,7 @@ client.on('interactionCreate', async interaction => {
                     `**Reason:** ${reason}${warning}`,
                 allowedMentions: { parse: [] }
             });
+            logModerationStage('reply-complete', { cloudSaveVerified: true });
             console.log(`Moderation command /${commandName} completed by ${user.tag}`, {
                 playerId,
                 environment,
