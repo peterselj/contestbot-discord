@@ -1016,7 +1016,7 @@ client.on('interactionCreate', async interaction => {
                 });
             };
             logModerationStage('defer-start');
-            await interaction.deferReply();
+            await interaction.deferReply({ ephemeral: true });
             logModerationStage('defer-complete');
             const environment = process.env.UNITY_ENVIRONMENT;
             const moderationClient = new UnityModerationClient({
