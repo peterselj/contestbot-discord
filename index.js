@@ -12,7 +12,8 @@ const {
     Routes,
     AttachmentBuilder,
     PermissionFlagsBits,
-    ChannelType
+    ChannelType,
+    MessageFlags
 } = require('discord.js');
 const fs = require('fs');
 const http = require('http');
@@ -186,6 +187,24 @@ function describeSources(route) {
 function describeTarget(route) {
     if (route.targetChannelId) return `<#${route.targetChannelId}>`;
     return route.targetChannelName ? `#${route.targetChannelName}` : '*not set*';
+}
+
+async function sendModerationResult(interaction, payload, logStage = () => {}) {
+    logStage('follow-up-start');
+    const response = await interaction.followUp({
+        ...payload,
+        flags: MessageFlags.Ephemeral
+    });
+    logStage('follow-up-complete');
+
+    // Discord's original-response PATCH is hanging for moderation interactions.
+    // Deliver the result through a follow-up first, then remove the deferred
+    // "thinking" placeholder without allowing cleanup to block the command.
+    void interaction.deleteReply()
+        .then(() => logStage('placeholder-delete-complete'))
+        .catch(error => console.warn('Failed to remove moderation thinking placeholder:', error));
+
+    return response;
 }
 
 async function findAlertConfigChannel(guild) {
@@ -1016,7 +1035,7 @@ client.on('interactionCreate', async interaction => {
                 });
             };
             logModerationStage('defer-start');
-            await interaction.deferReply({ ephemeral: true });
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
             logModerationStage('defer-complete');
             const environment = process.env.UNITY_ENVIRONMENT;
             const moderationClient = new UnityModerationClient({
@@ -1031,12 +1050,10 @@ client.on('interactionCreate', async interaction => {
                 logModerationStage('status-read-start');
                 const state = await moderationClient.readState(playerId);
                 logModerationStage('status-read-complete');
-                logModerationStage('reply-start');
-                await interaction.editReply({
+                await sendModerationResult(interaction, {
                     content: `✅ Ban status read successfully.\n${formatModerationState(playerId, state, environment)}`,
                     allowedMentions: { parse: [] }
-                });
-                logModerationStage('reply-complete');
+                }, logModerationStage);
                 return;
             }
 
@@ -1052,15 +1069,14 @@ client.on('interactionCreate', async interaction => {
             const warning = result.analyticsWarning
                 ? '\n⚠️ Cloud Save was verified, but the Analytics audit event failed.'
                 : '';
-            logModerationStage('reply-start', { cloudSaveVerified: true });
-            await interaction.editReply({
+            logModerationStage('cloud-save-verified');
+            await sendModerationResult(interaction, {
                 content:
                     `✅ /${commandName} completed and verified.\n` +
                     `${formatModerationState(playerId, result.after, environment)}\n` +
                     `**Reason:** ${reason}${warning}`,
                 allowedMentions: { parse: [] }
-            });
-            logModerationStage('reply-complete', { cloudSaveVerified: true });
+            }, logModerationStage);
             console.log(`Moderation command /${commandName} completed by ${user.tag}`, {
                 playerId,
                 environment,
@@ -1358,7 +1374,14 @@ client.on('interactionCreate', async interaction => {
             : '❌ An error occurred while processing the command.';
 
         if (interaction.deferred) {
-            await interaction.editReply({ content: errorMessage }).catch(console.error);
+            if (MODERATION_COMMAND_NAMES.has(commandName)) {
+                await sendModerationResult(interaction, {
+                    content: errorMessage,
+                    allowedMentions: { parse: [] }
+                }).catch(console.error);
+            } else {
+                await interaction.editReply({ content: errorMessage }).catch(console.error);
+            }
         } else if (interaction.replied) {
             await interaction.followUp({ content: errorMessage, ephemeral: true }).catch(console.error);
         } else {
