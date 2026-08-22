@@ -196,14 +196,6 @@ async function sendModerationResult(interaction, payload, logStage = () => {}) {
         flags: MessageFlags.Ephemeral
     });
     logStage('follow-up-complete');
-
-    // Discord's original-response PATCH is hanging for moderation interactions.
-    // Deliver the result through a follow-up first, then remove the deferred
-    // "thinking" placeholder without allowing cleanup to block the command.
-    void interaction.deleteReply()
-        .then(() => logStage('placeholder-delete-complete'))
-        .catch(error => console.warn('Failed to remove moderation thinking placeholder:', error));
-
     return response;
 }
 
