@@ -146,6 +146,7 @@ const diagnostics = {
     loginStartedAt: null,
     gatewayProbeAt: null,
     gatewayProbeStatus: null,
+    gatewayRetryAt: null,
     loginTimedOutAt: null,
     lastDisconnectAt: null,
     lastDisconnectCode: null,
@@ -772,7 +773,14 @@ const server = http.createServer((req, res) => {
     if (req.url === '/health') {
         const discordReady = client.isReady();
         const uptime = Math.floor(process.uptime());
-        res.writeHead(healthHttpStatus({ discordReady, uptimeSeconds: uptime }), {
+        const gatewayRetryAtMs = Date.parse(diagnostics.gatewayRetryAt ?? '');
+        const rateLimitCooldownActive = diagnostics.gatewayProbeStatus === 'rate-limited' &&
+            Number.isFinite(gatewayRetryAtMs) && gatewayRetryAtMs > Date.now();
+        res.writeHead(healthHttpStatus({
+            discordReady,
+            uptimeSeconds: uptime,
+            rateLimitCooldownActive
+        }), {
             'Content-Type': 'application/json'
         });
         res.end(JSON.stringify({
@@ -1498,22 +1506,42 @@ const token = process.env.DISCORD_TOKEN;
 
 async function startDiscordClient() {
     diagnostics.loginStartedAt = new Date().toISOString();
-    try {
-        const probe = await probeDiscordGateway({ token });
-        diagnostics.gatewayProbeAt = new Date().toISOString();
-        diagnostics.gatewayProbeStatus = 'ok';
-        const limit = probe.sessionStartLimit;
-        console.log('Discord gateway preflight succeeded.', limit ? {
-            remainingSessionStarts: limit.remaining,
-            resetAfterMs: limit.reset_after,
-            maxConcurrency: limit.max_concurrency
-        } : {});
-    } catch (error) {
-        diagnostics.gatewayProbeAt = new Date().toISOString();
-        diagnostics.gatewayProbeStatus = `failed: ${error.message}`;
-        console.error('❌ FATAL: Discord gateway preflight failed:', error);
-        process.exit(1);
-        return;
+    let fallbackBackoffMs = 5 * 60 * 1000;
+    while (true) {
+        try {
+            const probe = await probeDiscordGateway({ token });
+            diagnostics.gatewayProbeAt = new Date().toISOString();
+            diagnostics.gatewayProbeStatus = 'ok';
+            diagnostics.gatewayRetryAt = null;
+            const limit = probe.sessionStartLimit;
+            console.log('Discord gateway preflight succeeded.', limit ? {
+                remainingSessionStarts: limit.remaining,
+                resetAfterMs: limit.reset_after,
+                maxConcurrency: limit.max_concurrency
+            } : {});
+            break;
+        } catch (error) {
+            diagnostics.gatewayProbeAt = new Date().toISOString();
+            if (error.statusCode !== 429) {
+                diagnostics.gatewayProbeStatus = `failed: ${error.message}`;
+                console.error('❌ FATAL: Discord gateway preflight failed:', error);
+                process.exit(1);
+                return;
+            }
+
+            const retryDelayMs = Math.min(
+                Math.max(error.retryAfterMs ?? fallbackBackoffMs, 60 * 1000),
+                30 * 60 * 1000
+            );
+            diagnostics.gatewayProbeStatus = 'rate-limited';
+            diagnostics.gatewayRetryAt = new Date(Date.now() + retryDelayMs).toISOString();
+            console.warn('Discord gateway preflight was rate-limited; waiting without restarting.', {
+                retryDelaySeconds: Math.ceil(retryDelayMs / 1000),
+                retryAt: diagnostics.gatewayRetryAt
+            });
+            await new Promise(resolve => setTimeout(resolve, retryDelayMs));
+            fallbackBackoffMs = Math.min(fallbackBackoffMs * 2, 30 * 60 * 1000);
+        }
     }
 
     const loginTimeout = setTimeout(() => {

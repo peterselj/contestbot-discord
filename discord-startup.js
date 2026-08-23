@@ -14,10 +14,26 @@ async function probeDiscordGateway({ token, fetchImpl = fetch, timeoutMs = 15000
         });
         const responseText = await response.text();
         if (!response.ok) {
-            throw new Error(
+            const error = new Error(
                 `Discord gateway preflight returned HTTP ${response.status}` +
                 `${responseText ? `: ${responseText.slice(0, 500)}` : ''}`
             );
+            error.statusCode = response.status;
+            if (response.status === 429) {
+                let bodyRetryAfterMs = null;
+                try {
+                    const body = JSON.parse(responseText);
+                    if (Number.isFinite(body.retry_after)) bodyRetryAfterMs = body.retry_after * 1000;
+                } catch {
+                    // Some global Discord blocks return JSON without retry_after.
+                }
+                const headerRetryAfter = Number(response.headers.get('retry-after'));
+                const resetAfter = Number(response.headers.get('x-ratelimit-reset-after'));
+                error.retryAfterMs = bodyRetryAfterMs ??
+                    (Number.isFinite(headerRetryAfter) && headerRetryAfter > 0 ? headerRetryAfter * 1000 : null) ??
+                    (Number.isFinite(resetAfter) && resetAfter > 0 ? resetAfter * 1000 : null);
+            }
+            throw error;
         }
 
         const payload = responseText ? JSON.parse(responseText) : {};
@@ -29,8 +45,13 @@ async function probeDiscordGateway({ token, fetchImpl = fetch, timeoutMs = 15000
     }, timeoutMs, 'Discord gateway preflight');
 }
 
-function healthHttpStatus({ discordReady, uptimeSeconds, startupGraceSeconds = 60 }) {
-    return discordReady || uptimeSeconds < startupGraceSeconds ? 200 : 503;
+function healthHttpStatus({
+    discordReady,
+    uptimeSeconds,
+    rateLimitCooldownActive = false,
+    startupGraceSeconds = 60
+}) {
+    return discordReady || rateLimitCooldownActive || uptimeSeconds < startupGraceSeconds ? 200 : 503;
 }
 
 module.exports = {

@@ -36,6 +36,24 @@ test('Discord gateway preflight errors do not expose the bot token', async () =>
     );
 });
 
+test('Discord gateway preflight exposes safe retry metadata for HTTP 429', async () => {
+    await assert.rejects(
+        probeDiscordGateway({
+            token: 'secret-token',
+            fetchImpl: async () => new Response(
+                JSON.stringify({ code: 0, message: 'Temporarily blocked', retry_after: 12.5 }),
+                { status: 429, headers: { 'retry-after': '9' } }
+            )
+        }),
+        error => {
+            assert.equal(error.statusCode, 429);
+            assert.equal(error.retryAfterMs, 12500);
+            assert.doesNotMatch(error.message, /secret-token/);
+            return true;
+        }
+    );
+});
+
 test('Discord gateway preflight has a hard timeout', async () => {
     await assert.rejects(
         probeDiscordGateway({
@@ -50,5 +68,10 @@ test('Discord gateway preflight has a hard timeout', async () => {
 test('health stays available during startup but becomes unhealthy when Discord remains offline', () => {
     assert.equal(healthHttpStatus({ discordReady: false, uptimeSeconds: 20 }), 200);
     assert.equal(healthHttpStatus({ discordReady: false, uptimeSeconds: 60 }), 503);
+    assert.equal(healthHttpStatus({
+        discordReady: false,
+        uptimeSeconds: 600,
+        rateLimitCooldownActive: true
+    }), 200);
     assert.equal(healthHttpStatus({ discordReady: true, uptimeSeconds: 600 }), 200);
 });
