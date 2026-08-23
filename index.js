@@ -32,6 +32,7 @@ const {
     editOriginalInteractionResponse,
     withHardTimeout
 } = require('./interaction-response');
+const { healthHttpStatus, probeDiscordGateway } = require('./discord-startup');
 const {
     formatMessageInspection,
     parseDiscordMessageLink,
@@ -142,6 +143,10 @@ let config = loadConfig();
 
 const diagnostics = {
     readyAt: null,
+    loginStartedAt: null,
+    gatewayProbeAt: null,
+    gatewayProbeStatus: null,
+    loginTimedOutAt: null,
     lastDisconnectAt: null,
     lastDisconnectCode: null,
     lastResumeAt: null,
@@ -766,12 +771,15 @@ const server = http.createServer((req, res) => {
 
     if (req.url === '/health') {
         const discordReady = client.isReady();
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        const uptime = Math.floor(process.uptime());
+        res.writeHead(healthHttpStatus({ discordReady, uptimeSeconds: uptime }), {
+            'Content-Type': 'application/json'
+        });
         res.end(JSON.stringify({
             status: discordReady ? 'healthy' : 'degraded',
             bot: discordReady && client.user ? client.user.tag : 'offline',
             discordReady,
-            uptime: Math.floor(process.uptime()),
+            uptime,
             targets: Object.fromEntries(
                 Object.entries(config.routes).map(([key, route]) => [key, route.targetChannelName])
             ),
@@ -1488,16 +1496,44 @@ process.on('SIGINT', () => {
 
 const token = process.env.DISCORD_TOKEN;
 
-// Log if gateway login is still pending after 30s, but don't crash the process.
-// This makes slow or blocked Discord connections visible without forcing a restart loop.
-const loginTimeout = setTimeout(() => {
-    console.error('⚠️ Discord login is still pending after 30 seconds. Check Render networking, Discord service status, and your bot token if this persists.');
-}, 30000);
+async function startDiscordClient() {
+    diagnostics.loginStartedAt = new Date().toISOString();
+    try {
+        const probe = await probeDiscordGateway({ token });
+        diagnostics.gatewayProbeAt = new Date().toISOString();
+        diagnostics.gatewayProbeStatus = 'ok';
+        const limit = probe.sessionStartLimit;
+        console.log('Discord gateway preflight succeeded.', limit ? {
+            remainingSessionStarts: limit.remaining,
+            resetAfterMs: limit.reset_after,
+            maxConcurrency: limit.max_concurrency
+        } : {});
+    } catch (error) {
+        diagnostics.gatewayProbeAt = new Date().toISOString();
+        diagnostics.gatewayProbeStatus = `failed: ${error.message}`;
+        console.error('❌ FATAL: Discord gateway preflight failed:', error);
+        process.exit(1);
+        return;
+    }
 
-client.login(token.trim())
-    .then(() => clearTimeout(loginTimeout))
-    .catch(error => {
+    const loginTimeout = setTimeout(() => {
+        diagnostics.loginTimedOutAt = new Date().toISOString();
+        console.error(
+            '❌ FATAL: Discord login did not complete within 60 seconds after a successful gateway preflight. ' +
+            'Exiting so Render can replace the unhealthy instance.'
+        );
+        client.destroy();
+        process.exit(1);
+    }, 60000);
+
+    try {
+        await client.login(token.trim());
+        clearTimeout(loginTimeout);
+    } catch (error) {
         clearTimeout(loginTimeout);
         console.error('❌ FATAL: Discord login failed:', error);
         process.exit(1);
-    });
+    }
+}
+
+startDiscordClient();
