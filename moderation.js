@@ -156,6 +156,15 @@ function basicAuthorization(keyId, secret) {
     return `Basic ${Buffer.from(`${normalizedKeyId}:${normalizedSecret}`, 'utf8').toString('base64')}`;
 }
 
+function assertIndexedPlayerState(state) {
+    if (!state?.oculusId || typeof state.oculusId !== 'string' || !state.oculusId.trim()) {
+        throw new Error(
+            'No indexed Unity player was found. Paste the long Unity Player ID from #banfeed, ' +
+            'not the Oculus username.'
+        );
+    }
+}
+
 function canonicalAction(commandName) {
     const actions = {
         'ban-until': 'set-until',
@@ -168,9 +177,17 @@ function canonicalAction(commandName) {
 }
 
 function formatAuditValue(value) {
-    if (!value) return '';
+    if (value == null || value === '') return '';
     if (value === true) return 'True';
+    if (value === false) return 'False';
     return String(value);
+}
+
+function safeAuditText(value, maxLength = 500) {
+    return String(value ?? '')
+        .replaceAll('`', 'ˋ')
+        .replaceAll('@', '＠')
+        .slice(0, maxLength);
 }
 
 class UnityModerationClient {
@@ -244,16 +261,25 @@ class UnityModerationClient {
         });
     }
 
-    async emitAdjustmentEvent({ playerId, oculusId, action, previousValue, newValue, reason }) {
+    async emitAdjustmentEvent({
+        playerId,
+        oculusId,
+        action,
+        previousValue,
+        newValue,
+        reason,
+        moderationCaseId
+    }) {
         const now = this.now();
         const timestamp = now.toISOString().replace('T', ' ').replace('Z', ' +00:00');
         const payload = {
             eventName: 'moderationBanAdjusted',
             userID: oculusId || playerId,
+            unityPlayerID: playerId,
             eventUUID: this.uuid(),
             eventTimestamp: timestamp,
             eventParams: {
-                moderationCaseId: this.uuid().replaceAll('-', ''),
+                moderationCaseId,
                 targetUnityPlayerId: playerId,
                 targetOculusId: oculusId || '',
                 deploymentEnvironment: this.environment.name,
@@ -283,6 +309,8 @@ class UnityModerationClient {
         this.onStage('pre-read-start');
         const before = await this.readState(playerId);
         this.onStage('pre-read-complete');
+        assertIndexedPlayerState(before);
+        this.onStage('indexed-player-verified');
         let key;
         let value;
 
@@ -320,7 +348,15 @@ class UnityModerationClient {
 
         const previousValue = before[key];
         this.onStage('write-start', { key });
-        await this.writeKey(playerId, key, value);
+        try {
+            await this.writeKey(playerId, key, value);
+        } catch (error) {
+            this.onStage('write-unconfirmed', { key, error: error.message });
+            throw new Error(
+                'Cloud Save did not confirm whether the write was accepted. ' +
+                `Do not retry this command; run /ban-status first. ${error.message}`
+            );
+        }
         this.onStage('write-accepted', { key });
         let after;
         try {
@@ -340,6 +376,7 @@ class UnityModerationClient {
             );
         }
 
+        const moderationCaseId = this.uuid().replaceAll('-', '');
         let analyticsWarning = null;
         try {
             this.onStage('analytics-start');
@@ -349,7 +386,8 @@ class UnityModerationClient {
                 action: canonicalAction(commandName),
                 previousValue,
                 newValue: value,
-                reason
+                reason,
+                moderationCaseId
             });
             this.onStage('analytics-complete');
         } catch (error) {
@@ -357,7 +395,15 @@ class UnityModerationClient {
             this.onStage('analytics-warning', { error: error.message });
         }
 
-        return { before, after, key, value, previousValue, analyticsWarning };
+        return {
+            before,
+            after,
+            key,
+            value,
+            previousValue,
+            moderationCaseId,
+            analyticsWarning
+        };
     }
 }
 
@@ -366,11 +412,43 @@ function formatModerationState(playerId, state, environment) {
         ? 'not set'
         : state.permaBan === true ? 'yes' : 'no';
     return [
-        `**Player:** \`${playerId}\``,
+        `**Unity Player ID:** \`${playerId}\``,
         `**Oculus ID:** ${state.oculusId ? `\`${state.oculusId}\`` : 'not indexed'}`,
         `**Temporary ban until:** ${state.tempBanUntilV2 ? `\`${state.tempBanUntilV2}\`` : 'none'}`,
         `**Permanent ban:** ${permanentState}`,
         `**Environment:** \`${environment}\``
+    ].join('\n');
+}
+
+function formatModerationAudit({
+    interactionId,
+    actorId,
+    commandName,
+    playerId,
+    result,
+    reason,
+    environment
+}) {
+    const previousValue = formatAuditValue(result.previousValue) || '(empty)';
+    const newValue = formatAuditValue(result.value) || '(empty)';
+    const analyticsState = result.analyticsWarning
+        ? `warning: ${safeAuditText(result.analyticsWarning, 250)}`
+        : 'submitted';
+
+    return [
+        '🛡️ **ContestBot moderation audit**',
+        `**Case:** \`${safeAuditText(result.moderationCaseId, 64)}\``,
+        `**Command:** \`/${safeAuditText(commandName, 40)}\``,
+        `**Moderator:** <@${actorId}> (\`${actorId}\`)`,
+        `**Unity Player ID:** \`${safeAuditText(playerId, 128)}\``,
+        `**Oculus ID:** \`${safeAuditText(result.after.oculusId, 128)}\``,
+        `**Changed key:** \`${safeAuditText(result.key, 64)}\``,
+        `**Previous:** \`${safeAuditText(previousValue)}\``,
+        `**New:** \`${safeAuditText(newValue)}\``,
+        `**Reason:** ${safeAuditText(reason)}`,
+        `**Environment:** \`${safeAuditText(environment, 32)}\``,
+        `**Analytics:** ${analyticsState}`,
+        `**Discord interaction:** \`${safeAuditText(interactionId, 64)}\``
     ].join('\n');
 }
 
@@ -381,8 +459,10 @@ module.exports = {
     MODERATION_ROLE_ID,
     MODERATION_USER_IDS,
     UnityModerationClient,
+    assertIndexedPlayerState,
     authorizeModerationCommand,
     decodeCloudSaveValue,
+    formatModerationAudit,
     formatModerationState,
     getNewYorkMidnightUtc,
     isModerationChannel,

@@ -19,12 +19,19 @@ const fs = require('fs');
 const http = require('http');
 const { DEFAULT_ROUTES, addMissingRoutes } = require('./routes');
 const {
+    MODERATION_CHANNEL_ID,
     MODERATION_COMMAND_NAMES,
     UnityModerationClient,
+    assertIndexedPlayerState,
     authorizeModerationCommand,
+    formatModerationAudit,
     formatModerationState,
     isModerationChannel
 } = require('./moderation');
+const {
+    editOriginalInteractionResponse,
+    withHardTimeout
+} = require('./interaction-response');
 const {
     formatMessageInspection,
     parseDiscordMessageLink,
@@ -189,14 +196,33 @@ function describeTarget(route) {
     return route.targetChannelName ? `#${route.targetChannelName}` : '*not set*';
 }
 
-async function sendModerationResult(interaction, payload, logStage = () => {}) {
-    logStage('follow-up-start');
-    const response = await interaction.followUp({
-        ...payload,
-        flags: MessageFlags.Ephemeral
+async function sendModerationResult(interaction, content, logStage = () => {}) {
+    logStage('result-delivery-start');
+    const response = await editOriginalInteractionResponse({
+        applicationId: interaction.applicationId,
+        interactionToken: interaction.token,
+        content
     });
-    logStage('follow-up-complete');
+    logStage('result-delivery-complete');
     return response;
+}
+
+async function sendDurableModerationAudit(content, logStage = () => {}) {
+    logStage('durable-audit-start');
+    const auditChannel = await client.channels.fetch(MODERATION_CHANNEL_ID);
+    if (!auditChannel?.isTextBased?.() || !auditChannel.send) {
+        throw new Error('The configured #banfeed channel is not writable.');
+    }
+    const auditMessage = await withHardTimeout(
+        () => auditChannel.send({
+            content,
+            allowedMentions: { parse: [] }
+        }),
+        15000,
+        'Discord durable moderation audit'
+    );
+    logStage('durable-audit-complete');
+    return auditMessage;
 }
 
 async function findAlertConfigChannel(guild) {
@@ -415,7 +441,8 @@ function setTargetCommand(name, emoji) {
 function addModerationTarget(command) {
     return command.addStringOption(option =>
         option.setName('player-id')
-            .setDescription('Durable Unity Player ID shown in #banfeed')
+            .setDescription('Long Unity Player ID from #banfeed — not the Oculus username')
+            .setMinLength(20)
             .setMaxLength(128)
             .setRequired(true));
 }
@@ -1042,10 +1069,13 @@ client.on('interactionCreate', async interaction => {
                 logModerationStage('status-read-start');
                 const state = await moderationClient.readState(playerId);
                 logModerationStage('status-read-complete');
-                await sendModerationResult(interaction, {
-                    content: `✅ Ban status read successfully.\n${formatModerationState(playerId, state, environment)}`,
-                    allowedMentions: { parse: [] }
-                }, logModerationStage);
+                assertIndexedPlayerState(state);
+                logModerationStage('indexed-player-verified');
+                await sendModerationResult(
+                    interaction,
+                    `✅ Ban status read successfully.\n${formatModerationState(playerId, state, environment)}`,
+                    logModerationStage
+                );
                 return;
             }
 
@@ -1062,13 +1092,32 @@ client.on('interactionCreate', async interaction => {
                 ? '\n⚠️ Cloud Save was verified, but the Analytics audit event failed.'
                 : '';
             logModerationStage('cloud-save-verified');
-            await sendModerationResult(interaction, {
-                content:
-                    `✅ /${commandName} completed and verified.\n` +
-                    `${formatModerationState(playerId, result.after, environment)}\n` +
-                    `**Reason:** ${reason}${warning}`,
-                allowedMentions: { parse: [] }
-            }, logModerationStage);
+            const resultContent =
+                `✅ /${commandName} completed and verified.\n` +
+                `${formatModerationState(playerId, result.after, environment)}\n` +
+                `**Reason:** ${reason}${warning}`;
+            const auditContent = formatModerationAudit({
+                interactionId: interaction.id,
+                actorId: user.id,
+                commandName,
+                playerId,
+                result,
+                reason,
+                environment
+            });
+            const [deliveryOutcome, auditOutcome] = await Promise.allSettled([
+                sendModerationResult(interaction, resultContent, logModerationStage),
+                sendDurableModerationAudit(auditContent, logModerationStage)
+            ]);
+            if (auditOutcome.status === 'rejected') {
+                console.error('Verified moderation write could not be recorded in #banfeed:', auditOutcome.reason);
+            }
+            if (deliveryOutcome.status === 'rejected') {
+                throw new Error(
+                    'Cloud Save was verified, but Discord could not deliver the private result. ' +
+                    `Do not retry this command. ${deliveryOutcome.reason.message}`
+                );
+            }
             console.log(`Moderation command /${commandName} completed by ${user.tag}`, {
                 playerId,
                 environment,
@@ -1367,10 +1416,7 @@ client.on('interactionCreate', async interaction => {
 
         if (interaction.deferred) {
             if (MODERATION_COMMAND_NAMES.has(commandName)) {
-                await sendModerationResult(interaction, {
-                    content: errorMessage,
-                    allowedMentions: { parse: [] }
-                }).catch(console.error);
+                await sendModerationResult(interaction, errorMessage).catch(console.error);
             } else {
                 await interaction.editReply({ content: errorMessage }).catch(console.error);
             }

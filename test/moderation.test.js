@@ -6,7 +6,9 @@ const {
     MODERATION_CHANNEL_ID,
     MODERATION_ROLE_ID,
     UnityModerationClient,
+    assertIndexedPlayerState,
     authorizeModerationCommand,
+    formatModerationAudit,
     getNewYorkMidnightUtc,
     parseEnvironment
 } = require('../moderation');
@@ -116,6 +118,38 @@ test('Unity credentials are trimmed before Basic authorization is constructed', 
     );
 });
 
+test('indexed-player validation rejects Oculus usernames and ghost Cloud Save records', async () => {
+    assert.throws(
+        () => assertIndexedPlayerState({ oculusId: null }),
+        /long Unity Player ID.*not the Oculus username/
+    );
+
+    let call = 0;
+    const client = new UnityModerationClient({
+        environment: 'production',
+        keyId: 'key-id',
+        secret: 'secret',
+        fetchImpl: async () => {
+            call += 1;
+            return jsonResponse(cloudState({
+                oculusId: null,
+                tempBanUntilV2: '2027-08-22T04:00:00.000Z'
+            }));
+        }
+    });
+
+    await assert.rejects(
+        client.applyCommand({
+            commandName: 'ban-until',
+            playerId: 'nou.348322',
+            date: '2027-09-01',
+            reason: 'Must never write a username-based ghost record'
+        }),
+        /No indexed Unity player was found/
+    );
+    assert.equal(call, 1, 'validation must stop after the pre-read and before any write');
+});
+
 test('a moderation write uses the enforced key, verifies it, and emits the approved audit shape', async () => {
     const calls = [];
     const fetchImpl = async (url, options = {}) => {
@@ -152,6 +186,7 @@ test('a moderation write uses the enforced key, verifies it, and emits the appro
 
     const audit = JSON.parse(calls[3].options.body);
     assert.equal(audit.eventName, 'moderationBanAdjusted');
+    assert.equal(audit.unityPlayerID, PLAYER_ID);
     assert.deepEqual(audit.eventParams, {
         moderationCaseId: '11111111222243338444555555555555',
         targetUnityPlayerId: PLAYER_ID,
@@ -159,10 +194,36 @@ test('a moderation write uses the enforced key, verifies it, and emits the appro
         deploymentEnvironment: 'dev',
         moderationSource: 'manual_admin',
         moderationAction: 'permanent',
-        previousBanValue: '',
+        previousBanValue: 'False',
         newBanValue: 'True',
         adjustmentReason: 'Confirmed owner review'
     });
+    assert.equal(result.moderationCaseId, '11111111222243338444555555555555');
+});
+
+test('durable Discord moderation audit contains the verified indexed target and case', () => {
+    const content = formatModerationAudit({
+        interactionId: '1540857558871314563',
+        actorId: PETER_ID,
+        commandName: 'ban-until',
+        playerId: '2rJgUl8LRD3ELBMqSwprkobRXl6M',
+        result: {
+            moderationCaseId: 'case123',
+            key: 'tempBanUntilV2',
+            previousValue: '2026-08-23T04:00:00.000Z',
+            value: '2027-09-01T04:00:00.000Z',
+            after: { oculusId: 'BUBBA_4_LIFE' },
+            analyticsWarning: 'event schema unavailable'
+        },
+        reason: 'Owner review @everyone',
+        environment: 'production'
+    });
+
+    assert.match(content, /Unity Player ID:\*\* `2rJgUl8LRD3ELBMqSwprkobRXl6M`/);
+    assert.match(content, /Oculus ID:\*\* `BUBBA_4_LIFE`/);
+    assert.match(content, /Case:\*\* `case123`/);
+    assert.match(content, /Owner review ＠everyone/);
+    assert.match(content, /Analytics:\*\* warning: event schema unavailable/);
 });
 
 test('a verified Cloud Save write remains successful when Analytics fails', async () => {
@@ -240,4 +301,28 @@ test('a failed read-back warns operators not to repeat a potentially accepted wr
         }),
         /Do not retry this command; run \/ban-status first/
     );
+});
+
+test('a failed write request is treated as an unknown outcome and must not be retried blindly', async () => {
+    let call = 0;
+    const client = new UnityModerationClient({
+        environment: 'dev',
+        keyId: 'key-id',
+        secret: 'secret',
+        fetchImpl: async () => {
+            call += 1;
+            if (call === 1) return jsonResponse(cloudState());
+            throw new Error('connection closed before the response');
+        }
+    });
+
+    await assert.rejects(
+        client.applyCommand({
+            commandName: 'ban-permanent',
+            playerId: PLAYER_ID,
+            reason: 'Test unknown write outcome'
+        }),
+        /did not confirm whether the write was accepted.*Do not retry.*\/ban-status/
+    );
+    assert.equal(call, 2, 'an uncertain write must not be followed by another write');
 });

@@ -31,7 +31,7 @@ The bot also enforces these exact server IDs at runtime.
 - `/status` - Show bot status and configuration (one row per route, plus health)
 - `/cleanup-old-threads` - Delete threads older than N days in #raw-submissions (admin only; supports `dry_run` and `days_old` options)
 
-Owner-only Doodle Board moderation commands can be used in `#banfeed`, `#raw-submissions`, `#raw-picasso`, and `#s2j`. Every command targets the durable Unity Player ID shown in banfeed:
+Owner-only Doodle Board moderation commands can be used in `#banfeed`, `#raw-submissions`, `#raw-picasso`, and `#s2j`. Every command requires the **long Unity Player ID** shown in banfeed, never the Oculus username. ContestBot refuses a write unless that ID resolves to a Cloud Save record with a populated `oculusId`:
 
 - `/ban-status player-id:<id>` - Read `oculusId`, `tempBanUntilV2`, and `permaBan`
 - `/ban-until player-id:<id> date:YYYY-MM-DD reason:<text>` - Set the temporary expiry at midnight `America/New_York`
@@ -40,7 +40,7 @@ Owner-only Doodle Board moderation commands can be used in `#banfeed`, `#raw-sub
 - `/ban-permanent player-id:<id> reason:<text>` - Set the permanent ban
 - `/ban-remove-permanent player-id:<id> reason:<text>` - Remove only the permanent ban
 
-Moderation writes are made through Unity Cloud Save Admin REST and read back before ContestBot reports success. A verified write also emits `moderationBanAdjusted` best-effort; an Analytics failure is shown as a warning and does not undo the Cloud Save result. Confirmations are visible in the private channel and begin with ✅ or ❌.
+Moderation writes are made through Unity Cloud Save Admin REST and read back before ContestBot reports success. The invoking moderator receives a private ephemeral result, and every verified write also creates a durable audit message in private `#banfeed`. ContestBot submits `moderationBanAdjusted` best-effort; an Analytics failure is shown as a warning and does not undo the verified Cloud Save result.
 
 ## Workflow
 
