@@ -1,6 +1,18 @@
 const { withHardTimeout } = require('./interaction-response');
 
 const DISCORD_GATEWAY_BOT_URL = 'https://discord.com/api/v10/gateway/bot';
+const DISCORD_USER_AGENT = 'DiscordBot (https://github.com/peterselj/contestbot-discord, 1.0.0)';
+
+function positiveSecondsToMs(value) {
+    const seconds = Number(value);
+    return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : null;
+}
+
+function gatewayRetryDelayMs({ retryAfterMs, fallbackBackoffMs, minimumDelayMs = 60 * 1000 }) {
+    const serverDelayMs = Number(retryAfterMs);
+    if (Number.isFinite(serverDelayMs) && serverDelayMs > 0) return serverDelayMs;
+    return Math.max(fallbackBackoffMs, minimumDelayMs);
+}
 
 async function probeDiscordGateway({ token, fetchImpl = fetch, timeoutMs = 15000 }) {
     const normalizedToken = String(token ?? '').trim();
@@ -9,7 +21,10 @@ async function probeDiscordGateway({ token, fetchImpl = fetch, timeoutMs = 15000
     return withHardTimeout(async signal => {
         const response = await fetchImpl(DISCORD_GATEWAY_BOT_URL, {
             method: 'GET',
-            headers: { Authorization: `Bot ${normalizedToken}` },
+            headers: {
+                Authorization: `Bot ${normalizedToken}`,
+                'User-Agent': DISCORD_USER_AGENT
+            },
             signal
         });
         const responseText = await response.text();
@@ -20,18 +35,20 @@ async function probeDiscordGateway({ token, fetchImpl = fetch, timeoutMs = 15000
             );
             error.statusCode = response.status;
             if (response.status === 429) {
-                let bodyRetryAfterMs = null;
+                let body = {};
                 try {
-                    const body = JSON.parse(responseText);
-                    if (Number.isFinite(body.retry_after)) bodyRetryAfterMs = body.retry_after * 1000;
+                    body = JSON.parse(responseText);
                 } catch {
                     // Some global Discord blocks return JSON without retry_after.
                 }
-                const headerRetryAfter = Number(response.headers.get('retry-after'));
-                const resetAfter = Number(response.headers.get('x-ratelimit-reset-after'));
-                error.retryAfterMs = bodyRetryAfterMs ??
-                    (Number.isFinite(headerRetryAfter) && headerRetryAfter > 0 ? headerRetryAfter * 1000 : null) ??
-                    (Number.isFinite(resetAfter) && resetAfter > 0 ? resetAfter * 1000 : null);
+                const bodyRetryAfterMs = positiveSecondsToMs(body.retry_after);
+                const headerRetryAfterMs = positiveSecondsToMs(response.headers.get('retry-after'));
+                const resetAfterMs = positiveSecondsToMs(response.headers.get('x-ratelimit-reset-after'));
+                error.retryAfterMs = bodyRetryAfterMs ?? headerRetryAfterMs ?? resetAfterMs;
+                error.rateLimitScope = response.headers.get('x-ratelimit-scope');
+                error.rateLimitGlobal = body.global === true ||
+                    response.headers.get('x-ratelimit-global') === 'true';
+                error.cloudflareRay = response.headers.get('cf-ray');
             }
             throw error;
         }
@@ -55,6 +72,8 @@ function healthHttpStatus({
 }
 
 module.exports = {
+    DISCORD_USER_AGENT,
+    gatewayRetryDelayMs,
     healthHttpStatus,
     probeDiscordGateway
 };

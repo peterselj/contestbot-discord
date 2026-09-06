@@ -32,7 +32,7 @@ const {
     editOriginalInteractionResponse,
     withHardTimeout
 } = require('./interaction-response');
-const { healthHttpStatus, probeDiscordGateway } = require('./discord-startup');
+const { gatewayRetryDelayMs, healthHttpStatus, probeDiscordGateway } = require('./discord-startup');
 const {
     formatMessageInspection,
     parseDiscordMessageLink,
@@ -147,6 +147,10 @@ const diagnostics = {
     gatewayProbeAt: null,
     gatewayProbeStatus: null,
     gatewayRetryAt: null,
+    gatewayRateLimitScope: null,
+    gatewayRateLimitGlobal: null,
+    gatewayServerRetryAfterSeconds: null,
+    gatewayRateLimitCfRay: null,
     loginTimedOutAt: null,
     lastDisconnectAt: null,
     lastDisconnectCode: null,
@@ -1513,6 +1517,10 @@ async function startDiscordClient() {
             diagnostics.gatewayProbeAt = new Date().toISOString();
             diagnostics.gatewayProbeStatus = 'ok';
             diagnostics.gatewayRetryAt = null;
+            diagnostics.gatewayRateLimitScope = null;
+            diagnostics.gatewayRateLimitGlobal = null;
+            diagnostics.gatewayServerRetryAfterSeconds = null;
+            diagnostics.gatewayRateLimitCfRay = null;
             const limit = probe.sessionStartLimit;
             console.log('Discord gateway preflight succeeded.', limit ? {
                 remainingSessionStarts: limit.remaining,
@@ -1529,15 +1537,28 @@ async function startDiscordClient() {
                 return;
             }
 
-            const retryDelayMs = Math.min(
-                Math.max(error.retryAfterMs ?? fallbackBackoffMs, 60 * 1000),
-                30 * 60 * 1000
-            );
+            const serverRetryAfterMs = Number.isFinite(error.retryAfterMs) && error.retryAfterMs > 0
+                ? error.retryAfterMs
+                : null;
+            const retryDelayMs = gatewayRetryDelayMs({
+                retryAfterMs: serverRetryAfterMs,
+                fallbackBackoffMs
+            });
             diagnostics.gatewayProbeStatus = 'rate-limited';
             diagnostics.gatewayRetryAt = new Date(Date.now() + retryDelayMs).toISOString();
+            diagnostics.gatewayRateLimitScope = error.rateLimitScope ?? null;
+            diagnostics.gatewayRateLimitGlobal = error.rateLimitGlobal ?? null;
+            diagnostics.gatewayServerRetryAfterSeconds = serverRetryAfterMs == null
+                ? null
+                : Math.ceil(serverRetryAfterMs / 1000);
+            diagnostics.gatewayRateLimitCfRay = error.cloudflareRay ?? null;
             console.warn('Discord gateway preflight was rate-limited; waiting without restarting.', {
                 retryDelaySeconds: Math.ceil(retryDelayMs / 1000),
-                retryAt: diagnostics.gatewayRetryAt
+                retryAt: diagnostics.gatewayRetryAt,
+                serverRetryAfterSeconds: diagnostics.gatewayServerRetryAfterSeconds,
+                scope: diagnostics.gatewayRateLimitScope,
+                global: diagnostics.gatewayRateLimitGlobal,
+                cfRay: diagnostics.gatewayRateLimitCfRay
             });
             await new Promise(resolve => setTimeout(resolve, retryDelayMs));
             fallbackBackoffMs = Math.min(fallbackBackoffMs * 2, 30 * 60 * 1000);
