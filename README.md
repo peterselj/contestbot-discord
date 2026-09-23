@@ -31,7 +31,7 @@ The bot also enforces these exact server IDs at runtime.
 - `/status` - Show bot status and configuration (one row per route, plus health)
 - `/cleanup-old-threads` - Delete threads older than N days in #raw-submissions (admin only; supports `dry_run` and `days_old` options)
 
-Owner-only Doodle Board moderation commands can be used in `#banfeed`, `#raw-submissions`, `#raw-picasso`, and `#s2j`. Every command requires the **long Unity Player ID** shown in banfeed, never the Oculus username. ContestBot refuses a write unless that ID resolves to a Cloud Save record with a populated `oculusId`:
+Owner-only Doodle Board moderation commands can be used only in `#banfeed`, `#raw-submissions`, `#raw-picasso`, and `#s2j`. Every command requires the **long Unity Player ID** shown in the trusted submission or banfeed message, never the Oculus username. A player does not need prior report history or an existing `oculusId`; ContestBot writes the requested ban key and verifies it by reading it back:
 
 - `/ban-status player-id:<id>` - Read `oculusId`, `tempBanUntilV2`, and `permaBan`
 - `/ban-until player-id:<id> date:YYYY-MM-DD reason:<text>` - Set the temporary expiry at midnight `America/New_York`

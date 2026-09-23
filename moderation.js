@@ -156,15 +156,6 @@ function basicAuthorization(keyId, secret) {
     return `Basic ${Buffer.from(`${normalizedKeyId}:${normalizedSecret}`, 'utf8').toString('base64')}`;
 }
 
-function assertIndexedPlayerState(state) {
-    if (!state?.oculusId || typeof state.oculusId !== 'string' || !state.oculusId.trim()) {
-        throw new Error(
-            'No indexed Unity player was found. Paste the long Unity Player ID from #banfeed, ' +
-            'not the Oculus username.'
-        );
-    }
-}
-
 function canonicalAction(commandName) {
     const actions = {
         'ban-until': 'set-until',
@@ -309,8 +300,6 @@ class UnityModerationClient {
         this.onStage('pre-read-start');
         const before = await this.readState(playerId);
         this.onStage('pre-read-complete');
-        assertIndexedPlayerState(before);
-        this.onStage('indexed-player-verified');
         let key;
         let value;
 
@@ -434,6 +423,9 @@ function formatModerationAudit({
     const analyticsState = result.analyticsWarning
         ? `warning: ${safeAuditText(result.analyticsWarning, 250)}`
         : 'submitted';
+    const oculusId = result.after.oculusId
+        ? `\`${safeAuditText(result.after.oculusId, 128)}\``
+        : 'not indexed';
 
     return [
         '🛡️ **ContestBot moderation audit**',
@@ -441,7 +433,7 @@ function formatModerationAudit({
         `**Command:** \`/${safeAuditText(commandName, 40)}\``,
         `**Moderator:** <@${actorId}> (\`${actorId}\`)`,
         `**Unity Player ID:** \`${safeAuditText(playerId, 128)}\``,
-        `**Oculus ID:** \`${safeAuditText(result.after.oculusId, 128)}\``,
+        `**Oculus ID:** ${oculusId}`,
         `**Changed key:** \`${safeAuditText(result.key, 64)}\``,
         `**Previous:** \`${safeAuditText(previousValue)}\``,
         `**New:** \`${safeAuditText(newValue)}\``,
@@ -459,7 +451,6 @@ module.exports = {
     MODERATION_ROLE_ID,
     MODERATION_USER_IDS,
     UnityModerationClient,
-    assertIndexedPlayerState,
     authorizeModerationCommand,
     decodeCloudSaveValue,
     formatModerationAudit,

@@ -6,9 +6,9 @@ const {
     MODERATION_CHANNEL_ID,
     MODERATION_ROLE_ID,
     UnityModerationClient,
-    assertIndexedPlayerState,
     authorizeModerationCommand,
     formatModerationAudit,
+    formatModerationState,
     getNewYorkMidnightUtc,
     parseEnvironment
 } = require('../moderation');
@@ -16,6 +16,7 @@ const { DOODLE_BOARDERS_GUILD_ID, DOODLE_BOARD_DEVS_GUILD_ID } = require('../gui
 
 const PETER_ID = '213304642925363202';
 const PLAYER_ID = 'testUnityPlayer123';
+const FIRST_TIME_PLAYER_ID = 'TestFirstTimePlayer123456789';
 
 function cloudState(overrides = {}) {
     const state = {
@@ -37,6 +38,11 @@ function jsonResponse(payload, status = 200) {
 }
 
 test('moderation authorization requires both an approved channel and an approved identity or role', () => {
+    assert.deepEqual(
+        [...ADDITIONAL_MODERATION_CHANNEL_NAMES],
+        ['raw-submissions', 'raw-picasso', 's2j']
+    );
+
     assert.equal(authorizeModerationCommand({
         userId: PETER_ID,
         roleIds: [],
@@ -66,7 +72,7 @@ test('moderation authorization requires both an approved channel and an approved
         roleIds: [],
         guildId: DOODLE_BOARDERS_GUILD_ID,
         channelId: 'wrong-channel',
-        channelName: 'general'
+        channelName: 'general-chatting'
     }).allowed, false);
 
     assert.equal(authorizeModerationCommand({
@@ -118,36 +124,120 @@ test('Unity credentials are trimmed before Basic authorization is constructed', 
     );
 });
 
-test('indexed-player validation rejects Oculus usernames and ghost Cloud Save records', async () => {
-    assert.throws(
-        () => assertIndexedPlayerState({ oculusId: null }),
-        /long Unity Player ID.*not the Oculus username/
-    );
+test('a first-time player can receive a permanent ban without existing Cloud Save keys', async () => {
+    const calls = [];
+    const client = new UnityModerationClient({
+        environment: 'production',
+        keyId: 'key-id',
+        secret: 'secret',
+        fetchImpl: async (url, options = {}) => {
+            calls.push({ url: String(url), options });
+            if (calls.length === 1) return jsonResponse({ results: [] });
+            if (calls.length === 2) return new Response(null, { status: 204 });
+            if (calls.length === 3) {
+                return jsonResponse({ results: [{ key: 'permaBan', value: 'true' }] });
+            }
+            return new Response(null, { status: 204 });
+        },
+        uuid: () => '11111111-2222-4333-8444-555555555555'
+    });
 
+    const result = await client.applyCommand({
+        commandName: 'ban-permanent',
+        playerId: FIRST_TIME_PLAYER_ID,
+        reason: 'Inappropriate contest submission'
+    });
+
+    assert.deepEqual(result.before, {
+        oculusId: null,
+        tempBanUntilV2: null,
+        permaBan: null
+    });
+    assert.equal(result.after.oculusId, null);
+    assert.equal(result.after.permaBan, true);
+    assert.deepEqual(JSON.parse(calls[1].options.body), { key: 'permaBan', value: true });
+
+    const analytics = JSON.parse(calls[3].options.body);
+    assert.equal(analytics.userID, FIRST_TIME_PLAYER_ID);
+    assert.equal(analytics.eventParams.targetOculusId, '');
+});
+
+test('a permanent ban can be removed when Oculus metadata is still absent', async () => {
     let call = 0;
     const client = new UnityModerationClient({
         environment: 'production',
         keyId: 'key-id',
         secret: 'secret',
-        fetchImpl: async () => {
+        fetchImpl: async (url, options = {}) => {
             call += 1;
-            return jsonResponse(cloudState({
-                oculusId: null,
-                tempBanUntilV2: '2027-08-22T04:00:00.000Z'
-            }));
+            if (call === 1) {
+                return jsonResponse({ results: [{ key: 'permaBan', value: 'true' }] });
+            }
+            if (call === 2) {
+                assert.deepEqual(JSON.parse(options.body), { key: 'permaBan', value: false });
+                return new Response(null, { status: 204 });
+            }
+            if (call === 3) {
+                return jsonResponse({ results: [{ key: 'permaBan', value: 'false' }] });
+            }
+            return new Response(null, { status: 204 });
         }
     });
 
-    await assert.rejects(
-        client.applyCommand({
-            commandName: 'ban-until',
-            playerId: 'nou.348322',
-            date: '2027-09-01',
-            reason: 'Must never write a username-based ghost record'
-        }),
-        /No indexed Unity player was found/
-    );
-    assert.equal(call, 1, 'validation must stop after the pre-read and before any write');
+    const result = await client.applyCommand({
+        commandName: 'ban-remove-permanent',
+        playerId: FIRST_TIME_PLAYER_ID,
+        reason: 'Appeal approved'
+    });
+
+    assert.equal(result.after.oculusId, null);
+    assert.equal(result.after.permaBan, false);
+});
+
+test('a first-time player can receive a temporary ban without existing Cloud Save keys', async () => {
+    let call = 0;
+    const expiry = '2026-09-30T04:00:00.000Z';
+    const client = new UnityModerationClient({
+        environment: 'production',
+        keyId: 'key-id',
+        secret: 'secret',
+        fetchImpl: async (url, options = {}) => {
+            call += 1;
+            if (call === 1) return jsonResponse({ results: [] });
+            if (call === 2) {
+                assert.deepEqual(JSON.parse(options.body), { key: 'tempBanUntilV2', value: expiry });
+                return new Response(null, { status: 204 });
+            }
+            if (call === 3) {
+                return jsonResponse({
+                    results: [{ key: 'tempBanUntilV2', value: JSON.stringify(expiry) }]
+                });
+            }
+            return new Response(null, { status: 204 });
+        }
+    });
+
+    const result = await client.applyCommand({
+        commandName: 'ban-until',
+        playerId: FIRST_TIME_PLAYER_ID,
+        date: '2026-09-30',
+        reason: 'Inappropriate contest submission'
+    });
+
+    assert.equal(result.after.oculusId, null);
+    assert.equal(result.after.tempBanUntilV2, expiry);
+});
+
+test('empty moderation state is displayed as unindexed and unset', () => {
+    const content = formatModerationState(FIRST_TIME_PLAYER_ID, {
+        oculusId: null,
+        tempBanUntilV2: null,
+        permaBan: null
+    }, 'production');
+
+    assert.match(content, /Oculus ID:\*\* not indexed/);
+    assert.match(content, /Temporary ban until:\*\* none/);
+    assert.match(content, /Permanent ban:\*\* not set/);
 });
 
 test('a moderation write uses the enforced key, verifies it, and emits the approved audit shape', async () => {
@@ -224,6 +314,28 @@ test('durable Discord moderation audit contains the verified indexed target and 
     assert.match(content, /Case:\*\* `case123`/);
     assert.match(content, /Owner review ＠everyone/);
     assert.match(content, /Analytics:\*\* warning: event schema unavailable/);
+});
+
+test('durable Discord moderation audit labels missing Oculus metadata as not indexed', () => {
+    const content = formatModerationAudit({
+        interactionId: '1540857558871314563',
+        actorId: PETER_ID,
+        commandName: 'ban-permanent',
+        playerId: FIRST_TIME_PLAYER_ID,
+        result: {
+            moderationCaseId: 'case456',
+            key: 'permaBan',
+            previousValue: null,
+            value: true,
+            after: { oculusId: null },
+            analyticsWarning: null
+        },
+        reason: 'Inappropriate contest submission',
+        environment: 'production'
+    });
+
+    assert.match(content, /Oculus ID:\*\* not indexed/);
+    assert.doesNotMatch(content, /Oculus ID:\*\* ``/);
 });
 
 test('a verified Cloud Save write remains successful when Analytics fails', async () => {
