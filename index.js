@@ -22,7 +22,6 @@ const {
     MODERATION_CHANNEL_ID,
     MODERATION_COMMAND_NAMES,
     UnityModerationClient,
-    assertIndexedPlayerState,
     authorizeModerationCommand,
     formatModerationAudit,
     formatModerationState,
@@ -451,7 +450,7 @@ function setTargetCommand(name, emoji) {
 function addModerationTarget(command) {
     return command.addStringOption(option =>
         option.setName('player-id')
-            .setDescription('Long Unity Player ID from #banfeed — not the Oculus username')
+            .setDescription('Long Unity Player ID from the submission or #banfeed')
             .setMinLength(20)
             .setMaxLength(128)
             .setRequired(true));
@@ -1089,8 +1088,6 @@ client.on('interactionCreate', async interaction => {
                 logModerationStage('status-read-start');
                 const state = await moderationClient.readState(playerId);
                 logModerationStage('status-read-complete');
-                assertIndexedPlayerState(state);
-                logModerationStage('indexed-player-verified');
                 await sendModerationResult(
                     interaction,
                     `✅ Ban status read successfully.\n${formatModerationState(playerId, state, environment)}`,
