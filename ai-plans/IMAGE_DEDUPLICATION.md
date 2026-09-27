@@ -1,333 +1,241 @@
 # ContestBot image deduplication plan
 
-Status: proposed<br>
-Scope: Contest Entry (`star`) and Send to Josh (`thumbs`) routes<br>
-Initial policy: observe and report only; never delete, suppress, or alter a cross-post
+Status: revised after operator feedback<br>
+Primary goal: reduce scrolling in private `#raw-submissions`<br>
+Budget: no additional monthly service cost
 
 ## Decision summary
 
-Add a versioned SHA-256 fingerprint of canonical decoded pixels to the existing approval path. Record every routed image and its source, destination, route, submitter, and approver in durable Postgres storage. When two distinct source submissions have the same fingerprint, add them to a private operator digest. The normal public workflow must still succeed if fingerprinting, storage, or digest delivery fails.
+Implement exact decoded-pixel matching when a new image submission appears in private `#raw-submissions`.
 
-Do not use original file bytes, filenames, Discord CDN URLs, or attachment sizes as the equality key. Those identify encodings, not images: metadata changes and lossless re-encoding can change the bytes without changing any decoded pixel.
+- Keep the first copy in `#raw-submissions`.
+- Move each later exact match to a private `#dupes` forum by copying it there and deleting it from `#raw-submissions` only after the copy succeeds.
+- Preserve the player identity, original title/content, image, submission time, and a reference to the earlier matching submission.
+- Allow normal Contest Entry and Send to Josh approval reactions from `#dupes`, so a legitimate collaborator can still receive credit.
+- Keep a 45-day hash index only in memory. Do not scan history and do not add a database or persistent Discord ledger.
+- Keep a tiny committed list of exact fingerprints for universal noise such as the default welcome image and the known blank white board. Those entries can be deleted immediately or quarantined according to their configured action.
+- Do not notify the player and do not post a duplicate marker in the original feed.
+- Do not add perceptual matching yet.
 
-Do not enable perceptual matching in the initial decision path. A later shadow-only phase can calculate a perceptual hash, measure false positives against operator labels, and recommend a threshold without affecting posts.
+This deliberately accepts one limitation: a bot process restart or deployment clears the rolling 45-day cache, so a later duplicate of an earlier submission might remain in `#raw-submissions`. That is acceptable for a low-severity tidying feature. The committed known-noise fingerprints survive deployments.
 
-## What exists today
+## Why this is smaller than the original proposal
 
-The relevant production path is in `index.js`:
+ContestBot does not need a durable record of every submission for this goal. Durable storage was useful only for comparison across restarts and long time periods. The operator has confirmed that duplicates submitted more than about 45 days apart are not important.
 
-1. `messageReactionAdd` maps the approval emoji to a configured route.
-2. It permits the route only in configured source channels and only in Doodle Boarders.
-3. `processingMessageIds` and `successfulCrossPosts` prevent repeat handling only for the life of the current process and only by `routeKey:messageId`.
-4. `downloadFreshAttachment` force-fetches the source message, selects `attachments.first()`, retries its Discord CDN and proxy URLs, downloads it to a `Buffer`, and wraps it in `AttachmentBuilder`.
-5. The handler creates a forum thread or text-channel message containing the re-upload and `Submitted by ${message.author}`.
-6. The return value from `threads.create()` or `send()` is currently discarded, so no durable source-to-destination link is retained.
-
-The route mapping is:
-
-| Product action | Route key | Approval | Sources | Current purpose |
-|---|---|---:|---|---|
-| Contest Entry | `star` | ⭐ | `raw-submissions` | Monthly contest forum |
-| Send to Josh | `thumbs` | 👍 | `raw-submissions`, `raw-picasso`, `s2j` | Boards target |
-
-The Picasso (`picasso`) route is deliberately outside the first rollout. The implementation should use an explicit `dedupeEnabled` route setting rather than hard-coded emoji comparisons so it can be enabled later without changing fingerprint semantics.
-
-Important constraints found in the repository:
-
-- The application is a single Node 22 / discord.js process on Render.
-- `index.js` is already large and event-oriented, while current unit tests focus on small pure modules. New fingerprint, persistence, and digest behavior should therefore be extracted into independently testable modules.
-- `config.json` is runtime-written and can revert after a Render restart or deployment. It is not suitable for a deduplication index.
-- The current Render filesystem is documented in this repository as non-durable. Render also documents its default filesystem as ephemeral and persistent disks as available only to paid services.
-- Old source threads can be deleted by both a weekly active-thread enforcer and `/cleanup-old-threads`, so retaining source and destination snowflakes at observation time matters.
-- Only the first attachment is currently re-uploaded. The first release should fingerprint exactly that routed asset. Multi-image support should be a separate, explicit behavior change.
-
-## Exact-match definition
-
-Use `sharp` to decode the downloaded `Buffer`, with bounded resource use, into a canonical byte stream:
-
-1. Accept raster formats that `sharp` can decode and that Discord identifies as images. Reject SVG/PDF and other document/vector inputs from fingerprinting; the cross-post itself should still continue.
-2. Apply EXIF orientation (`autoOrient`) so two files that display with the same orientation compare in the same coordinate system.
-3. Convert to sRGB and ensure four channels (RGBA).
-4. Include a version header, width, height, channel count, frame count, per-frame height, animation timing/loop metadata when applicable, and the raw RGBA bytes in the SHA-256 input.
-5. For GIF and animated WebP, decode all frames. Hashing only the first frame would create false exact matches for different animations. If all-frame decoding exceeds configured limits, mark the image `unsupported_resource_limit` and fail open.
-
-Suggested identity string:
+The working set can therefore be:
 
 ```text
-pixel-sha256:v1:<width>x<height>:rgba:<pages>:<pageHeight>:<animation-metadata>:<sha256>
+Map<pixelFingerprint, FirstSeenSubmission>
 ```
 
-The precise byte framing must be specified in code (fixed-width integers or length-prefixed fields), tested with fixtures, and never changed in place. Any canonicalization change becomes `v2`; old and new hashes are not compared until a controlled reindex.
+Entries expire after 45 days. Lookup is constant-time. No startup history scan, digest, review workflow, database, or external service is needed.
 
-This definition intentionally means:
+ContestBot still has process initialization after deployments, host restarts, or crashes (`client.once('ready')` in `index.js`), even if the service is normally online continuously. The design simply treats a reset cache as acceptable instead of rebuilding it.
 
-- PNGs with different metadata but identical displayed RGBA pixels match.
-- Losslessly re-encoded files match.
-- JPEG recompression normally does not match because at least some decoded pixels change.
-- Resizes, crops, overlays, color changes, and screenshots do not match.
-- Fully transparent pixels with different hidden RGB values do not match in v1 because their decoded RGBA bytes differ. This is conservative and avoids declaring non-identical decoded buffers equal.
+## Existing architecture and insertion point
 
-Resource guards should be configuration, not magic numbers. A reasonable starting point for the current 512 MB class of service is one concurrent decode, a 25 MiB compressed-input ceiling, a 40-megapixel decoded-frame ceiling, and a hard fingerprint timeout. A 3840×2160 RGBA buffer is about 32 MiB; an 8192×8192 buffer is about 256 MiB before decoder overhead, which is too risky for this host. Record actual decode duration, input bytes, pixels, and peak failures before tuning.
+The current bot reacts to approvals; it does not create incoming `#raw-submissions` posts. Its `messageReactionAdd` handler downloads the first attachment only after an operator reacts, then cross-posts it to a configured target.
 
-## Processing design
+Feed cleanup must happen earlier, when the source forum post arrives:
 
-Refactor without rewriting the entire reaction handler:
+1. Listen for a new message/thread starter under the configured `#raw-submissions` forum ID.
+2. Fetch the starter message and its first routed image using the existing fresh-attachment retry behavior.
+3. Compute the exact pixel fingerprint once.
+4. Check the committed known-image rules, then the 45-day in-memory map.
+5. Keep a unique image in place and add it to the map.
+6. Quarantine a later exact match to `#dupes`.
 
-- `image-fingerprint.js`: pure-ish canonical decode and hash; no Discord or database knowledge.
-- `dedupe-store.js`: Postgres queries, migrations, idempotent observation writes, and digest outbox claims.
-- `dedupe-digest.js`: cluster classification, safe formatting, private-channel delivery, and delivery bookkeeping.
-- `cross-post.js` (optional but recommended): return the created Discord destination instead of discarding it.
+Use IDs rather than mutable channel names:
 
-Change `downloadFreshAttachment` to return the original `Buffer` in addition to `AttachmentBuilder`. Do not download the same image twice.
+- existing `RAW_SUBMISSIONS_CHANNEL_ID` for the source;
+- new `DUPES_CHANNEL_ID` for the private quarantine forum.
 
-For each `star` or `thumbs` approval:
+Forum events should be handled idempotently because Discord may deliver partial/cached objects or the process may observe both thread and starter-message events. A `processingSubmissionIds` set keyed by source thread/message ID is sufficient for the in-process implementation.
 
-1. Force-fetch and download as today.
-2. Start fingerprinting with bounded concurrency.
-3. Create the normal cross-post regardless of the eventual match result.
-4. Capture the created thread/message ID and URL.
-5. Upsert an observation keyed by `(guild_id, route_key, source_message_id, source_attachment_id)` and update it with cross-post success/failure and destination identifiers.
-6. If the hash already belongs to a different source message, transactionally enqueue that cluster for the next digest.
-7. Add the existing ✅/❌/⚠️ status reaction based only on cross-post behavior, not on dedupe behavior.
+## Exact fingerprint
 
-Fingerprinting can run before or alongside upload, but must finish before the downloaded buffer is released. Database and digest errors are logged and counted; they must not convert a successful public cross-post into ❌.
+Use `sharp` to decode the already-downloaded attachment buffer into canonical pixels:
 
-There is no atomic transaction across Discord and Postgres. Model the observation as a small state machine (`observed`, `cross_posted`, `cross_post_failed`, `fingerprint_failed`) and make every update idempotent. A retry after a crash should fill missing fields rather than create another row. Durable same-message idempotency can later prevent re-posting after a process restart, but it should be called out as a separate behavior change from content-level reporting.
+1. Apply EXIF orientation.
+2. Convert to sRGB.
+3. Ensure four channels (RGBA).
+4. Hash a version header, dimensions, frame metadata, and decoded bytes with SHA-256.
 
-## Durable storage
+This finds the same pixels despite filename or lossless encoding/metadata changes. It intentionally does not catch resized, cropped, recompressed, overlaid, or otherwise modified images.
 
-Use Postgres as the system of record and a private Discord channel as the human interface. The index stores hashes and metadata, not image bytes.
+Animated inputs must either hash all frames within strict limits or be left unfiltered. Hashing only the first frame could incorrectly classify different animations as identical.
 
-Minimum schema:
+Resource limits:
 
-```sql
-image_content (
-  id bigint generated always as identity primary key,
-  hash_version text not null,
-  pixel_sha256 bytea not null,
-  width integer not null,
-  height integer not null,
-  channels smallint not null,
-  frame_count integer not null default 1,
-  first_seen_at timestamptz not null,
-  unique (hash_version, pixel_sha256)
-);
+- one fingerprint decode at a time;
+- configured compressed-byte and decoded-pixel ceilings;
+- hard timeout;
+- no image buffers retained after processing;
+- unsupported/oversized/malformed inputs remain in `#raw-submissions`.
 
-image_observation (
-  id bigint generated always as identity primary key,
-  content_id bigint references image_content(id),
-  guild_id text not null,
-  route_key text not null,
-  source_channel_id text not null,
-  source_message_id text not null,
-  source_attachment_id text not null,
-  source_url text not null,
-  submitter_user_id text not null,
-  submitter_username_snapshot text,
-  approver_user_id text not null,
-  destination_channel_id text,
-  destination_message_id text,
-  destination_url text,
-  cross_post_status text not null,
-  fingerprint_status text not null,
-  observed_at timestamptz not null,
-  unique (guild_id, route_key, source_message_id, source_attachment_id)
-);
+There is no repeated comparison work: each incoming image is decoded once and compared by a short hash-map lookup. A 45-day cache containing thousands of entries would occupy little memory; decoding the current image is the only meaningful computation.
 
-dedupe_digest_outbox (
-  content_id bigint primary key references image_content(id),
-  pending_since timestamptz not null,
-  last_sent_at timestamptz,
-  last_sent_observation_count integer not null default 0,
-  delivery_attempts integer not null default 0,
-  last_error text
-);
+## Known-image repository
+
+Commit a small human-readable file such as `known-image-fingerprints.json`:
+
+```json
+{
+  "fingerprintVersion": "pixel-sha256:v1",
+  "images": [
+    {
+      "sha256": "<full hash>",
+      "label": "Default welcome image",
+      "action": "delete"
+    },
+    {
+      "sha256": "<full hash>",
+      "label": "Blank white board",
+      "action": "delete"
+    }
+  ]
+}
 ```
 
-Use decimal strings for Discord snowflakes; never coerce them to JavaScript `Number`. Build links from stored guild/channel/message IDs instead of trusting expiring CDN URLs. Retain username/display-name snapshots for readability, but treat the user ID as identity. Set `allowedMentions: { parse: [] }` on every digest so identities are visible without notifying players.
+Validate this file on process initialization and fail closed for the rule only: an invalid rule file must not stop ContestBot or delete anything. Changes are code-reviewed and survive every deployment.
 
-Recommended retention is to keep the small `image_content` rows and Discord IDs for the lifetime of the feature, while pruning verbose failure logs and stale username snapshots on a documented schedule. Hashes are not image bytes, but they are stable content identifiers and should remain confined to the private operator system.
+Use exact fingerprints for known images at first. A generic “all-white image of any size” detector is broader and could discard an intentional minimalist submission; add it only if that behavior is explicitly desired.
 
-### Storage choice and cost
+Provide a local script or admin-only diagnostic command that prints an image's fingerprint without adding it automatically. Adding or changing a deletion rule must remain an explicit repository change.
 
-Preferred: a small managed Postgres database, configured with `DATABASE_URL` and TLS. It permits indexed, transactional lookups, safe concurrent digest delivery, backups on an appropriate paid tier, and future perceptual-hash columns.
+## Quarantine behavior
 
-As of 2026-09-08:
+For a rolling duplicate:
 
-- Render lists Postgres from $6/month for its smallest paid instance and includes 1 GB storage; free Render Postgres expires after 30 days and has no backups, so it is not a production option.
-- A Render persistent disk is $0.25/GB-month but can attach only to a paid service; the smallest paid web-service compute shown is $7/month. SQLite plus a disk is therefore operationally simple but locks storage to one instance, removes zero-downtime deploys, and costs at least the paid service plus disk.
-- Neon advertises a no-expiry free tier with 0.5 GB storage and 100 CU-hours per project per month. It is a reasonable pilot option if adding a second vendor is acceptable; move to a paid/backed-up tier before treating the index as enforcement-grade.
+1. Create a post in the private `#dupes` forum.
+2. Re-upload the image so it does not depend on the source post.
+3. Preserve:
+   - original post title;
+   - original visible content;
+   - submitting Discord user ID and readable name;
+   - original submission timestamp;
+   - first matching player's identity;
+   - first matching source link when it still exists;
+   - exact-match fingerprint prefix and reason.
+4. Confirm Discord returned a created destination thread.
+5. Delete the duplicate source thread from `#raw-submissions`.
+6. Record the new `#dupes` thread as an occurrence under the existing in-memory fingerprint entry.
 
-The records are tiny: even 100,000 observations should generally remain well below 0.5 GB with sensible indexes. The meaningful runtime cost is decoding, not hash storage or SHA-256. No image object storage is required.
+The copy-before-delete order is mandatory. If download, fingerprinting, copy, permissions, or Discord API calls fail, leave the original submission untouched.
 
-Avoid these alternatives:
+Suggested private post wording:
 
-- `config.json` or local SQLite on the current free Render filesystem: data disappears on redeploy/restart.
-- A Discord message as the only index: history scans are paginated and rate-limited, edits are awkward, and lookup/transaction semantics are poor. Discord is suitable for the digest/outbox destination and possibly a human-readable backup, not primary storage.
-- Storing original or canonical image bytes: unnecessary for exact lookup, more expensive, and a larger privacy burden.
+```text
+Automatically moved from #raw-submissions: exact image match.
 
-## Private operator digest
+Submitted by: @SecondPlayer
+First seen from: @FirstPlayer — <link if still available>
+Original submission time: ...
 
-Add `DEDUPE_DIGEST_CHANNEL_ID`; channel ID is safer than a mutable name. At startup, validate that it is in Doodle Boarders, is text-capable, and that ContestBot can view it, read history, and send messages. The deployment checklist must also verify that `@everyone` cannot view the channel. If this validation fails, cross-posting stays enabled and dedupe delivery reports unhealthy.
+This may be a collaboration or intentional resubmission. No player was notified.
+```
 
-Send a digest only when a cluster has gained unseen observations. An hourly worker is adequate and easier to operate than one message per event. Use the transactional outbox to survive restarts and claim rows so overlapping ticks do not duplicate a digest.
+Use `allowedMentions: { parse: [] }` so identity references do not send notifications.
 
-Each cluster entry should contain:
+The first copy stays in `#raw-submissions`; later copies go to `#dupes`. Do not attempt to infer ownership, authorship, or misconduct from matching pixels.
 
-- exact-match badge and short hash prefix/version;
-- classification and counts: submissions, unique players, and routes;
-- each player as a non-pinging Discord identity plus stored username snapshot;
-- route label and observation time;
-- source message/thread link;
-- created Contest Entry / Send to Josh destination link, or the cross-post failure state;
-- a note when the same source message was intentionally routed both ways.
+## Collaboration handling
 
-Classify clusters to reduce noise:
+Two collaborators may legitimately submit the same drawing. Quarantine must therefore be reversible and must not erase the second identity.
 
-1. **Cross-route reuse**: same source message, `star` and `thumbs`. Record it, but omit from the default alert section because it is expected.
-2. **Same-player resubmission**: different source messages, one player. Include at normal priority.
-3. **Cross-player exact match**: different source messages and multiple player IDs. Put first in the digest as the highest-value review case.
+- Add `dupes` to the allowed source channels for both Contest Entry (`star`) and Send to Josh (`thumbs`).
+- The operator can open `#dupes` and approve the second collaborator normally when appropriate.
+- The cross-post remains attributed to the quarantined post's submitter.
+- Do not merge player identities into one contest entry automatically.
+- Do not tell either player that the submission was classified as a duplicate.
 
-Never mention players with notifications, post the digest publicly, add a public “duplicate” reaction, or imply misconduct. Exact equality is evidence of reused pixels, not proof about authorship or intent.
+Known-image deletion rules are different: they represent explicitly reviewed universal noise and can delete without quarantine. During initial acceptance testing, configure those rules as `quarantine`; change them to `delete` only after confirming their fingerprints against real examples.
 
-Initial operator actions are manual and non-destructive:
+## Can ContestBot prevent the post from loading in Discord?
 
-1. Open both source links and both destination links.
-2. Confirm the players and route context.
-3. Mark the cluster in an operator log as `expected`, `review`, or `false_match/bug` (a slash command can be added after the basic digest proves useful).
-4. Take no automated Discord action. Existing entries remain untouched.
+Not with the current architecture. Another system creates the source submission before ContestBot receives the Discord event. ContestBot can remove or quarantine it quickly, but Discord has already accepted it and it might appear briefly.
 
-The first implementation can collect operator labels in Postgres through `/dedupe-review <cluster> <label> [note]`, restricted by the same admin check used by other Doodle Boarders commands. If keeping v1 smaller is important, postpone the command and have operators react to the digest with documented emoji; reactions are less structured and harder to audit.
+Preventing it from reaching Discord at all would require placing the same fingerprint check in the upstream Doodle Board submission sender. That is outside this repository and unnecessary unless the brief appearance itself becomes a problem.
 
-## Historical coverage
+## Cost
 
-Forward-only observation is the safest launch. It starts finding duplicates only after deployment.
+Incremental infrastructure cost: **$0/month**.
 
-A later bounded backfill command can scan active and archived threads in configured source forums, oldest first, checkpointing every page. Deleted source threads cannot be reconstructed. Existing target forum posts may provide a re-uploaded image and a submitter mention, but they generally cannot restore a missing source link or approver identity; import them with explicit `backfill_partial` provenance rather than inventing fields.
+- no database;
+- no persistent disk;
+- no object storage;
+- no history scan;
+- no additional image download, because fingerprinting reuses the buffer needed to copy/quarantine the post;
+- modest CPU and temporary memory for one bounded image decode per incoming submission.
 
-Backfill must be dry-run by default, admin-only, resumable, rate-limited, and restricted by an allowlist of channel IDs. It should not run in the same release as live shadow observation.
+The primary cost is the one-time implementation and testing effort, not ongoing compute or storage.
 
-## Perceptual near-duplicate shadow phase
+## Failure and safety rules
 
-Only start after exact matching has stable telemetry and operators have labeled enough real clusters.
+- A missing/unreadable attachment stays in `#raw-submissions`.
+- A fingerprint error stays in `#raw-submissions`.
+- A missing/unwritable `#dupes` channel stays in `#raw-submissions`.
+- A failed quarantine copy stays in `#raw-submissions`.
+- A failed source deletion after a successful copy can leave both posts; log the two links clearly so it can be corrected.
+- Never delete based on filename, Discord attachment URL, byte size, perceptual similarity, or a partial hash.
+- Never delete the first occurrence through rolling duplicate logic.
+- Known-image deletion requires a full versioned exact fingerprint present in the reviewed repository file.
 
-For every newly decoded static image, derive a separate versioned perceptual fingerprint from a small normalized image. A 64-bit DCT pHash is a practical first candidate. Store it alongside, but do not show matches or change workflow at first.
+## Tests
 
-Shadow evaluation:
+Unit tests:
 
-1. Compare candidates only within compatible broad dimensions/aspect-ratio bands initially.
-2. Record Hamming distance and inexpensive corroborating features (aspect ratio, dimensions, and optionally color histogram distance).
-3. Sample likely pairs across several distance bands, including negatives, for blinded operator labeling.
-4. Measure precision and recall by content type and transformation (JPEG recompression, resize, crop, screenshot, text overlay, color shift).
-5. Choose an operating threshold based on the acceptable false-positive rate; do not assume a universal threshold from library examples.
-6. Surface results in a separate **Possible near-duplicates — shadow** digest section with score/distance and no action buttons.
+- different encodings/metadata with identical decoded pixels hash equally;
+- one changed pixel hashes differently;
+- EXIF orientation follows the documented canonical result;
+- animation, malformed input, size, pixel, and timeout limits fail without cleanup action;
+- 45-day entries expire and hash-map lookup selects the first occurrence;
+- known rules validate fingerprint version, full hash, label, and allowed action;
+- duplicate quarantine output preserves both player identities and disables mentions;
+- a copy failure never calls source deletion;
+- successful copy calls source deletion exactly once;
+- repeated Discord events do not create repeated quarantine copies.
 
-At ContestBot's likely scale, scanning stored 64-bit hashes in memory or in a Postgres bit column is simpler than adding a vector database. Crops and large overlays are weak cases for a global pHash; if operator evidence shows they matter, evaluate a second algorithm (crop-resistant/local features or an embedding) offline. Embeddings would add model/runtime/storage complexity and should not be the default.
+Live private acceptance test:
 
-Animation support for perceptual matching should remain excluded until a frame-sampling policy is designed and evaluated.
+1. Configure a test `#dupes` forum.
+2. Submit two lossless encodings of the same pixels as two test identities.
+3. Verify the first remains in `#raw-submissions`.
+4. Verify the second is copied to `#dupes` and only then removed from `#raw-submissions`.
+5. Approve the quarantined copy with both supported reaction routes and verify attribution.
+6. Simulate an unwritable `#dupes` channel and verify the source remains.
+7. Restart/redeploy and confirm that rolling history is intentionally forgotten while committed known-image rules still work.
 
-## Observability and failure policy
+## Rollout
 
-Add counters and structured logs for:
+### Phase 1 — exact hashing without action
 
-- fingerprint attempts/success/failure by reason and format;
-- decode milliseconds, source bytes, pixels, and frames (p50/p95 after aggregation);
-- exact cluster creations and classifications;
-- database write/reconnect failures;
-- digest queue age, delivery attempts, and last success;
-- observations missing a destination because Discord creation failed.
+In the private development server, log the proposed decision for test submissions. This is a short correctness test, not an ongoing operator workflow.
 
-Extend `/status` with a compact private/admin-visible dedupe row: enabled routes, database reachable, digest channel resolved/private-check passed, pending clusters, last digest, and fingerprint version. Do not put player IDs or hashes in health HTTP output or general logs.
+Gate: known identical/different fixtures classify correctly and memory remains stable.
 
-Failure rules:
+### Phase 2 — quarantine rolling duplicates
 
-- Decoder/store/digest failure: cross-post continues; record/log what is possible.
-- Cross-post failure: preserve the observation and source identity with `cross_post_failed`; existing ❌/⚠️ behavior remains.
-- Database unavailable: use a small bounded in-memory retry queue, drop oldest on overflow with a loud metric, and never retain image buffers in the queue.
-- Digest Discord failure: retain the outbox row and retry with the existing Discord retry/backoff conventions.
+Enable copy-to-`#dupes` followed by source deletion for `#raw-submissions`. Keep known-image rules on `quarantine` initially.
 
-## Test strategy
+Gate: one week of operation produces no lost submissions; collaboration identities and approval routes work from `#dupes`.
 
-Unit fixtures should prove:
+### Phase 3 — delete reviewed universal noise
 
-- identical decoded RGBA from differently encoded PNGs hashes equally;
-- metadata-only changes hash equally;
-- a one-pixel change, dimension change, alpha change, or frame/timing change hashes differently;
-- EXIF orientation produces the defined displayed-pixel result;
-- malformed, oversized, too-many-frame, unsupported, and timeout cases fail open;
-- Discord snowflakes round-trip as strings;
-- observation upserts and outbox claims are idempotent;
-- cluster classifications handle same-message cross-route, same-player resubmission, and cross-player reuse;
-- digest output escapes user-controlled text, disables mentions, includes all source/destination links, and splits safely below Discord message limits.
+Change only confirmed known welcome/blank-board rules from `quarantine` to `delete`.
 
-Integration tests should use a temporary Postgres schema and mocked Discord objects. Live acceptance in a private test channel should upload two encodings of the same pixels under two test users, approve both routes, verify both public cross-posts remain, and verify one private exact cluster contains the correct identities and links.
+No automatic deletion of ordinary rolling duplicates is planned. Quarantine already removes them from the feed while preserving collaboration evidence.
 
-Run the existing `npm test` suite unchanged throughout. Add memory/concurrency tests around maximum accepted dimensions before production rollout.
+## Explicitly deferred
 
-## Rollout and gates
+- persistent database or Discord ledger;
+- history scanning or backfill;
+- duplicates older than the current in-memory 45-day window;
+- public/player notifications;
+- digest and operator review commands;
+- perceptual near-duplicate matching;
+- automated ownership or misconduct judgments;
+- upstream filtering before Discord receives a submission.
 
-### Phase 0 — prepare
-
-- Create the private digest channel and set permissions.
-- Provision durable Postgres; add `DATABASE_URL` and `DEDUPE_DIGEST_CHANNEL_ID` secrets.
-- Add migrations and automated database connectivity checks.
-- Decide/document a retention and operator-access policy.
-
-Gate: startup validates dependencies; disabling dedupe still leaves all current routes functional.
-
-### Phase 1 — compute-only shadow
-
-- Fingerprint `star` and `thumbs` images.
-- Log only aggregate metrics; do not store observations or send digests.
-- Run for enough traffic to set safe pixel/frame/time limits.
-
-Gate: no material increase in reaction-handler failure rate or memory restarts; p95 latency and decode failure reasons are understood.
-
-### Phase 2 — durable exact index
-
-- Store observations and destination links.
-- Keep all public behavior unchanged.
-- Verify restart/redeploy persistence and idempotent retries.
-
-Gate: every sampled row resolves to the correct player, source, route, and destination; no raw image bytes are retained.
-
-### Phase 3 — private exact digest
-
-- Enable hourly grouped delivery to operators only.
-- Start with test users, then real `star` and `thumbs` traffic.
-- Keep all deletion, suppression, public marking, and automated moderation disabled.
-
-Gate: operators confirm useful grouping and acceptable volume for at least one full contest cycle.
-
-### Phase 4 — optional exact-match decisions
-
-- Not part of this request. Any warning, hold, or deletion policy requires a separate proposal, explicit approval, auditability, and an operator override.
-
-### Phase 5 — perceptual shadow
-
-- Backfill or compute pHash prospectively.
-- Collect labeled candidates and report precision/recall.
-- Keep candidates separate from exact matches and take no automated action.
-
-Gate: a documented threshold meets the chosen precision target across real ContestBot images. Promotion beyond shadow requires a new decision.
-
-## Recommended first implementation slice
-
-The first code PR after this plan should include only:
-
-1. `sharp`, versioned exact fingerprint module, fixtures, and resource limits.
-2. Postgres migration/repository and idempotent observation/outbox tests.
-3. Minimal reaction-handler integration for `star` and `thumbs`, capturing destination returns and failing open.
-4. Private hourly digest with the three classifications above.
-5. `/status` health summary and deployment documentation.
-
-Exclude historical backfill, automatic decisions, operator review commands, Picasso, multi-attachment routing changes, and perceptual matching from that PR. This keeps the safety claim simple: the release observes and reports exact decoded-pixel reuse while preserving every existing post, link, and player identity.
-
-## References
-
-- Sharp constructor options document `limitInputPixels`, `autoOrient`, and all-page animated decoding: <https://sharp.pixelplumbing.com/api-constructor/>
-- Discord message objects expose stable guild/channel/message/author/attachment identifiers: <https://docs.discord.com/developers/resources/message>
-- Render persistent filesystem behavior and disk limitations: <https://render.com/docs/disks>
-- Render free-service and free-Postgres limitations: <https://render.com/docs/free>
-- Render pricing: <https://render.com/pricing>
-- Neon pricing: <https://neon.com/pricing>
+These should be reconsidered only if the low-cost quarantine flow fails to save meaningful operator time.
