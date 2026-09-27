@@ -108,7 +108,7 @@ Doodle Board produces static raster images only. The fingerprint path therefore 
 Resource limits:
 
 - one application-level fingerprint job and one Sharp/libvips decode at a time;
-- a starting ceiling of 25 MiB compressed input and 20 million decoded pixels;
+- a starting ceiling of 25 MiB compressed input and 12 million decoded pixels (the supplied 4096×2048 Doodle Board examples are about 8.39 million pixels);
 - hard timeout;
 - disable or tightly cap Sharp's operation cache (for example, 16 MB) and open-file cache;
 - stream canonical raw pixels into SHA-256 rather than materializing a second full raw-pixel `Buffer`;
@@ -233,7 +233,7 @@ Incremental infrastructure cost: **$0/month**.
 
 The primary cost is the one-time implementation and testing effort, not ongoing compute or storage.
 
-On a 512 MB Render instance, the memory guardrails above matter more than bandwidth. A 20-million-pixel RGBA image represents about 80 MB of raw pixel data before decoder overhead. Serial decoding, streaming the hash input, limiting Sharp's cache, and failing open keep simultaneous image work bounded. Add structured timings and process RSS before/after fingerprinting during rollout; lower the pixel ceiling if observed RSS approaches the instance limit.
+On a 512 MB Render instance, the memory guardrails above matter more than bandwidth. The observed 48-hour average memory utilization is roughly 12–18% (about 60–92 MB). A 12-million-pixel RGBA image represents at most about 48 MB of raw pixel data before decoder overhead; the normal 4096×2048 board is about 32 MB. Serial decoding, streaming the hash input, limiting Sharp's cache, and failing open keep simultaneous image work bounded. Add structured timings and process RSS before/after fingerprinting during rollout because Render's averaged graph can hide short peaks.
 
 ## Failure and safety rules
 
