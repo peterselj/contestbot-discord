@@ -25,10 +25,11 @@ This deliberately accepts one limitation: a bot process restart or deployment cl
 
 The design is ready to implement. Production enablement requires:
 
-- the `#dupes` forum channel ID in `DUPES_CHANNEL_ID`;
+- the `#dupes` forum channel ID `1553881412036464801` in `DUPES_CHANNEL_ID`;
 - ContestBot permissions to view the forum, create/send in posts, add reactions, manage threads, and delete the duplicate source thread;
 - forum tags named `raw-submissions`, `raw-picasso`, `s2j`, `exact-match`, `known-image`, and `restored` (the implementation resolves their IDs and fails open if a required tag is missing);
-- an explicit source allowlist, starting with `#raw-submissions` unless the other feeds are deliberately enabled;
+- an explicit source allowlist containing only `#raw-submissions`, `#raw-picasso`, and `#s2j`;
+- an explicit assertion and test that `#banfeed` is never a dedupe source or restore destination;
 - real sample files or Discord message links before adding the welcome-image and blank-board hashes. Ship the known-image list empty rather than guessing them.
 
 The default ↩️ forum reaction is already configured. The handler must still verify the reactor and the bot-authored metadata before acting.
@@ -72,8 +73,10 @@ Feed cleanup must happen earlier, when the source forum post arrives:
 
 Use IDs rather than mutable channel names:
 
-- existing `RAW_SUBMISSIONS_CHANNEL_ID` for the source;
+- configured/validated IDs for the three allowed source feeds;
 - new `DUPES_CHANNEL_ID` for the private quarantine forum.
+
+Do not infer dedupe eligibility from the broader moderation-channel allowlist: `#banfeed` is a moderation channel but must never enter this image workflow.
 
 One forum is preferable to a separate duplicate channel for every source. Discord currently permits 500 guild channels, but extra channels would still multiply permissions, configuration, and places to inspect. Forum posts are threads and do not count against the per-guild channel limit. A forum supports up to 20 available tags and up to 5 tags on one post, which is ample for the current source feeds and workflow states.
 
@@ -104,11 +107,14 @@ Animated inputs must either hash all frames within strict limits or be left unfi
 
 Resource limits:
 
-- one fingerprint decode at a time;
-- configured compressed-byte and decoded-pixel ceilings;
+- one application-level fingerprint job and one Sharp/libvips decode at a time;
+- a starting ceiling of 25 MiB compressed input and 20 million decoded pixels;
 - hard timeout;
+- disable or tightly cap Sharp's operation cache (for example, 16 MB) and open-file cache;
+- stream canonical raw pixels into SHA-256 rather than materializing a second full raw-pixel `Buffer`;
+- leave animated images unfiltered in the first release rather than decoding every frame;
 - no image buffers retained after processing;
-- unsupported/oversized/malformed inputs remain in `#raw-submissions`.
+- unsupported/oversized/malformed inputs remain in their original source feed.
 
 There is no repeated comparison work: each incoming image is decoded once and compared by a short hash-map lookup. A 45-day cache containing thousands of entries would occupy little memory; decoding the current image is the only meaningful computation.
 
@@ -141,6 +147,8 @@ Use exact fingerprints for known images at first. A generic “all-white image o
 Provide a local script or admin-only diagnostic command that prints an image's fingerprint without adding it automatically. Adding or changing a deletion rule must remain an explicit repository change.
 
 ## Quarantine behavior
+
+Before enabling cleanup, add a read-only permission diagnostic (preferably in `/status`) for every source and `#dupes`. Required permissions are `ViewChannel`, `ReadMessageHistory`, and `AddReactions`; `#dupes` additionally needs permission to create forum posts, send in threads, and attach files. Deleting a forum submission requires `ManageThreads`. If any allowed source is an ordinary text channel instead of a forum, deleting its message requires `ManageMessages`. A missing permission disables dedupe actions for that channel and leaves submissions untouched.
 
 For a rolling duplicate:
 
@@ -224,6 +232,8 @@ Incremental infrastructure cost: **$0/month**.
 - modest CPU and temporary memory for one bounded image decode per incoming submission.
 
 The primary cost is the one-time implementation and testing effort, not ongoing compute or storage.
+
+On a 512 MB Render instance, the memory guardrails above matter more than bandwidth. A 20-million-pixel RGBA image represents about 80 MB of raw pixel data before decoder overhead. Serial decoding, streaming the hash input, limiting Sharp's cache, and failing open keep simultaneous image work bounded. Add structured timings and process RSS before/after fingerprinting during rollout; lower the pixel ceiling if observed RSS approaches the instance limit.
 
 ## Failure and safety rules
 
