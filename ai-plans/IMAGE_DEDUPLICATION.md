@@ -21,6 +21,18 @@ Implement exact decoded-pixel matching when a new image submission appears in pr
 
 This deliberately accepts one limitation: a bot process restart or deployment clears the rolling 45-day cache, so a later duplicate of an earlier submission might remain in `#raw-submissions`. That is acceptable for a low-severity tidying feature. The committed known-noise fingerprints survive deployments.
 
+## Build readiness and production prerequisites
+
+The design is ready to implement. Production enablement requires:
+
+- the `#dupes` forum channel ID in `DUPES_CHANNEL_ID`;
+- ContestBot permissions to view the forum, create/send in posts, add reactions, manage threads, and delete the duplicate source thread;
+- forum tags named `raw-submissions`, `raw-picasso`, `s2j`, `exact-match`, `known-image`, and `restored` (the implementation resolves their IDs and fails open if a required tag is missing);
+- an explicit source allowlist, starting with `#raw-submissions` unless the other feeds are deliberately enabled;
+- real sample files or Discord message links before adding the welcome-image and blank-board hashes. Ship the known-image list empty rather than guessing them.
+
+The default ↩️ forum reaction is already configured. The handler must still verify the reactor and the bot-authored metadata before acting.
+
 ## Why this is smaller than the original proposal
 
 ContestBot does not need a durable record of every submission for this goal. Durable storage was useful only for comparison across restarts and long time periods. The operator has confirmed that duplicates submitted more than about 45 days apart are not important.
@@ -38,6 +50,16 @@ ContestBot still has process initialization after deployments, host restarts, or
 ## Existing architecture and insertion point
 
 The current bot reacts to approvals; it does not create incoming `#raw-submissions` posts. Its `messageReactionAdd` handler downloads the first attachment only after an operator reacts, then cross-posts it to a configured target.
+
+Quarantine and restoration create bot-authored posts. The existing approval handler currently uses `message.author`, which would incorrectly credit those submissions to ContestBot. Introduce one attribution resolver used by every cross-post path:
+
+- ordinary source post: retain the current author identity;
+- bot-authored quarantine/restored post: read the preserved original submitter ID/name from a versioned metadata envelope;
+- trust preserved metadata only when the message author is ContestBot and the source channel ID is allowlisted;
+- preserve the original visible content separately from machine metadata;
+- never accept user-authored text that claims another submitter ID.
+
+This attribution change is a prerequisite for enabling approvals from `#dupes`.
 
 Feed cleanup must happen earlier, when the source forum post arrives:
 
@@ -62,6 +84,8 @@ Recommended `#dupes` tags:
 - state when needed: `restored`.
 
 Store the source channel ID in the bot-authored post metadata as well as the human-readable tag. The ID controls restoration; the tag makes scanning easy. Never rely on a tag name alone for a destructive action.
+
+Use a versioned, parseable metadata envelope containing the original guild/channel/thread/message/author IDs and submission timestamp. Authenticate it by provenance (ContestBot-authored message in the configured quarantine forum) and strict allowlists. A future signature can be added if another bot must create compatible records.
 
 Forum events should be handled idempotently because Discord may deliver partial/cached objects or the process may observe both thread and starter-message events. A `processingSubmissionIds` set keyed by source thread/message ID is sufficient for the in-process implementation.
 
