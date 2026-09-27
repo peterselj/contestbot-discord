@@ -45,6 +45,7 @@ In the **Environment** section, add these variables:
 - **Key**: `UNITY_ENVIRONMENT` | **Value**: `dev` for acceptance testing, then `production` only when production rollout is approved
 - **Key**: `UGS_CLI_SERVICE_KEY_ID` | **Value**: key ID for the `oculusid_lookups` Unity service account
 - **Key**: `UGS_CLI_SERVICE_SECRET_KEY` | **Value**: secret for the same Unity service account
+- **Key**: `DUPES_CHANNEL_ID` | **Value**: `1553881412036464801` (optional because this is also the code default)
 
 ⚠️ **Important**: Get these from your Discord Developer Portal if you don't have them saved.
 
@@ -79,6 +80,7 @@ Confirm Analytics is enabled for the project. Validate a dev event in Event Brow
 - You should see: `Logged in as ContestBot#0216`
 - And: `Bot is ready! Monitoring #raw-submissions for ⭐ reactions`
 - And: `Health check server running on port 3000`
+- And: `Image dedupe status` followed by green permission rows for `raw-submissions`, `raw-picasso`, `s2j`, and `dupes`
 - **No more port binding errors!** ✅
 
 **Bonus:** Visit your service URL + `/health` to see bot status!
@@ -123,6 +125,12 @@ Unity alert rules do not have this limitation: they are stored in the private
 - Go to your Discord server
 - Add a ⭐ reaction to a post in `#raw-submissions`
 - Should immediately cross-post to your target forum
+
+**Test exact deduplication:**
+- Post the same static image twice in one enabled private source feed.
+- The first post should remain. The second should appear in `#dupes` and then disappear from the source.
+- React ↩️ on the quarantine post. It should return to the recorded source, retain the original player's attribution, and leave an archived `restored` record in `#dupes`.
+- Confirm `/status` shows no missing dedupe permissions. A failure at any copy or fingerprint step must leave the source post untouched.
 
 ### Phase 3 moderation acceptance test
 
