@@ -131,13 +131,13 @@ Run `npm test` before deployment. For the first live integration test, keep `UNI
 1. Confirm the six `/ban-*` commands appear after startup command registration.
 2. In a channel other than `#banfeed`, `#raw-submissions`, `#raw-picasso`, or `#s2j`, invoke `/ban-status`; it must return ❌ and perform no Unity request.
 3. In one of the approved moderation channels, invoke `/ban-status` as an unauthorized account; it must return a visible ❌ and perform no Unity request.
-4. Try an Oculus username in `player-id`; Discord should reject a short value, and ContestBot must reject any non-indexed value before a write.
+4. Confirm the command is also rejected in `#general-chatting`, even for an otherwise authorized moderator, before any Unity request.
 5. In `#banfeed`, invoke `/ban-status player-id:<dev-test-id>` using the player's **long Unity Player ID**. Compare all three returned keys with the Unity Cloud Save dashboard. The private result must replace “ContestBot is thinking” and remain visible.
-6. Invoke `/ban-until` with a near-future date and a clear test reason. Confirm the displayed UTC value represents midnight `America/New_York`, confirm the exact `tempBanUntilV2` value in Cloud Save, and confirm a durable audit message appears in private `#banfeed`.
-7. Invoke `/ban-extend`, then verify that the stored expiry advanced by the requested number of days.
-8. Test `/ban-permanent` and `/ban-remove-permanent`; verify `permaBan` changes independently of `tempBanUntilV2`.
+6. Use a dev player with no prior report history or `oculusId`. Invoke `/ban-permanent`, confirm `permaBan=true` is created and read back, confirm the result says `Oculus ID: not indexed`, and confirm a durable audit message appears in private `#banfeed`. Then run `/ban-remove-permanent` and verify it reads back as false.
+7. Invoke `/ban-until` with a near-future date and a clear test reason. Confirm the displayed UTC value represents midnight `America/New_York` and confirm the exact `tempBanUntilV2` value in Cloud Save.
+8. Invoke `/ban-extend`, then verify that the stored expiry advanced by the requested number of days.
 9. Test `/ban-clear-temporary`; verify it does not change `permaBan`.
-10. In Unity Analytics Event Browser, confirm `moderationBanAdjusted` contains the case ID, player/Oculus IDs, `dev`, `manual_admin`, action, previous/new values, and reason.
+10. In Unity Analytics Event Browser, confirm `moderationBanAdjusted` contains the case ID, Unity ID, optional Oculus ID, `dev`, `manual_admin`, action, previous/new values, and reason.
 11. Temporarily test an Analytics failure only if it can be done without weakening Cloud Save verification. The command must show ✅ for the verified write plus an Analytics warning, and `#banfeed` must still contain the durable audit.
 
 Do not switch Render to `UNITY_ENVIRONMENT=production`, deploy production credentials, or exercise these commands against a real player until the dev checks are accepted. After changing the environment, restart the service and confirm `/ban-status` displays the expected environment before any write.
