@@ -40,7 +40,7 @@ function jsonResponse(payload, status = 200) {
 test('moderation authorization requires both an approved channel and an approved identity or role', () => {
     assert.deepEqual(
         [...ADDITIONAL_MODERATION_CHANNEL_NAMES],
-        ['raw-submissions', 'raw-picasso', 's2j']
+        ['blocked-boards', 'raw-submissions', 'raw-picasso', 's2j']
     );
 
     assert.equal(authorizeModerationCommand({

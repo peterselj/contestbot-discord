@@ -450,7 +450,7 @@ function setTargetCommand(name, emoji) {
 function addModerationTarget(command) {
     return command.addStringOption(option =>
         option.setName('player-id')
-            .setDescription('Long Unity Player ID from the submission or #banfeed')
+            .setDescription('Long Unity Player ID from the submission, #banfeed, or #blocked-boards')
             .setMinLength(20)
             .setMaxLength(128)
             .setRequired(true));

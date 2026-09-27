@@ -8,6 +8,7 @@ const UNITY_ENVIRONMENT_IDS = {
 };
 const MODERATION_CHANNEL_ID = '1528581029651288244';
 const ADDITIONAL_MODERATION_CHANNEL_NAMES = new Set([
+    'blocked-boards',
     'raw-submissions',
     'raw-picasso',
     's2j'
