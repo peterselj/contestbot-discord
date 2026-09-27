@@ -1,6 +1,6 @@
 # ContestBot image deduplication plan
 
-Status: revised after operator feedback<br>
+Status: implemented on `codex/image-deduplication-plan`; pending live private acceptance test<br>
 Primary goal: reduce scrolling in private `#raw-submissions`<br>
 Budget: no additional monthly service cost
 
@@ -27,10 +27,10 @@ The design is ready to implement. Production enablement requires:
 
 - the `#dupes` forum channel ID `1553881412036464801` in `DUPES_CHANNEL_ID`;
 - ContestBot permissions to view the forum, create/send in posts, add reactions, manage threads, and delete the duplicate source thread;
-- forum tags named `raw-submissions`, `raw-picasso`, `s2j`, `exact-match`, `known-image`, and `restored` (the implementation resolves their IDs and fails open if a required tag is missing);
+- forum tags named `raw-submissions`, `raw-picasso`, `s2j`, `exact-match`, `known-image`, and `restored` (the implementation resolves their IDs; missing presentation tags do not risk or block quarantine metadata);
 - an explicit source allowlist containing only `#raw-submissions`, `#raw-picasso`, and `#s2j`;
 - an explicit assertion and test that `#banfeed` is never a dedupe source or restore destination;
-- real sample files or Discord message links before adding the welcome-image and blank-board hashes. Ship the known-image list empty rather than guessing them.
+- reviewed real samples for the blank board, displayed prior-month winner, and repeated player drawing are present as exact hashes; all three initially quarantine rather than delete.
 
 The default ↩️ forum reaction is already configured. The handler must still verify the reactor and the bot-authored metadata before acting.
 
