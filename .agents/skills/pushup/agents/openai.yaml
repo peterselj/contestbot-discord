@@ -1,0 +1,4 @@
+interface:
+  display_name: "Push Up"
+  short_description: "Safely commit, push, and open PRs"
+  default_prompt: "Use $pushup to publish the current repository changes safely."
