@@ -15,7 +15,7 @@ Implement exact decoded-pixel matching when a new image submission appears in pr
 - Allow normal Contest Entry and Send to Josh approval reactions from `#dupes`, so a legitimate collaborator can still receive credit.
 - Add a ↩️ restore reaction that copies a legitimate submission back to its tagged source forum and archives the quarantine copy.
 - Keep a 45-day hash index only in memory. Do not scan history and do not add a database or persistent Discord ledger.
-- Keep a tiny committed list of exact fingerprints for universal noise such as the default welcome image and the known blank white board. Those entries can be deleted immediately or quarantined according to their configured action.
+- Keep a tiny committed list of exact fingerprints for known in-game source images such as the blank board, default welcome image, and displayed prior-month contest winner. Those entries can be deleted immediately or quarantined according to their configured action.
 - Do not notify the player and do not post a duplicate marker in the original feed.
 - Do not add perceptual matching yet.
 
@@ -135,6 +135,11 @@ Commit a small human-readable file such as `known-image-fingerprints.json`:
       "sha256": "<full hash>",
       "label": "Blank white board",
       "action": "delete"
+    },
+    {
+      "sha256": "<full hash>",
+      "label": "Displayed prior-month contest winner",
+      "action": "quarantine"
     }
   ]
 }
@@ -143,6 +148,8 @@ Commit a small human-readable file such as `known-image-fingerprints.json`:
 Validate this file on process initialization and fail closed for the rule only: an invalid rule file must not stop ContestBot or delete anything. Changes are code-reviewed and survive every deployment.
 
 Use exact fingerprints for known images at first. A generic “all-white image of any size” detector is broader and could discard an intentional minimalist submission; add it only if that behavior is explicitly desired.
+
+The displayed prior-month winner is a persistent quarantine rule, not merely a rolling duplicate example: the game exposes that exact image and players can click it and submit it into the current contest. Update this reviewed hash when the displayed winner changes. Retaining older winner hashes is harmless and continues to catch later exact resubmissions.
 
 Provide a local script or admin-only diagnostic command that prints an image's fingerprint without adding it automatically. Adding or changing a deletion rule must remain an explicit repository change.
 
