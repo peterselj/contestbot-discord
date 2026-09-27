@@ -103,7 +103,7 @@ Use `sharp` to decode the already-downloaded attachment buffer into canonical pi
 
 This finds the same pixels despite filename or lossless encoding/metadata changes. It intentionally does not catch resized, cropped, recompressed, overlaid, or otherwise modified images.
 
-Animated inputs must either hash all frames within strict limits or be left unfiltered. Hashing only the first frame could incorrectly classify different animations as identical.
+Doodle Board produces static raster images only. The fingerprint path therefore supports static images only; an unexpected animated or multi-page attachment fails open and remains in its source feed.
 
 Resource limits:
 
@@ -112,7 +112,7 @@ Resource limits:
 - hard timeout;
 - disable or tightly cap Sharp's operation cache (for example, 16 MB) and open-file cache;
 - stream canonical raw pixels into SHA-256 rather than materializing a second full raw-pixel `Buffer`;
-- leave animated images unfiltered in the first release rather than decoding every frame;
+- reject unexpected animated or multi-page inputs from dedupe processing;
 - no image buffers retained after processing;
 - unsupported/oversized/malformed inputs remain in their original source feed.
 
@@ -255,7 +255,7 @@ Unit tests:
 - different encodings/metadata with identical decoded pixels hash equally;
 - one changed pixel hashes differently;
 - EXIF orientation follows the documented canonical result;
-- animation, malformed input, size, pixel, and timeout limits fail without cleanup action;
+- unexpected animation/multi-page input, malformed input, size, pixel, and timeout limits fail without cleanup action;
 - 45-day entries expire and hash-map lookup selects the first occurrence;
 - known rules validate fingerprint version, full hash, label, and allowed action;
 - duplicate quarantine output preserves both player identities and disables mentions;
