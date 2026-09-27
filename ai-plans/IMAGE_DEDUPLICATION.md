@@ -10,8 +10,10 @@ Implement exact decoded-pixel matching when a new image submission appears in pr
 
 - Keep the first copy in `#raw-submissions`.
 - Move each later exact match to a private `#dupes` forum by copying it there and deleting it from `#raw-submissions` only after the copy succeeds.
+- Use one consolidated `#dupes` forum for every source feed, with forum tags recording the source and match reason.
 - Preserve the player identity, original title/content, image, submission time, and a reference to the earlier matching submission.
 - Allow normal Contest Entry and Send to Josh approval reactions from `#dupes`, so a legitimate collaborator can still receive credit.
+- Add a ↩️ restore reaction that copies a legitimate submission back to its tagged source forum and archives the quarantine copy.
 - Keep a 45-day hash index only in memory. Do not scan history and do not add a database or persistent Discord ledger.
 - Keep a tiny committed list of exact fingerprints for universal noise such as the default welcome image and the known blank white board. Those entries can be deleted immediately or quarantined according to their configured action.
 - Do not notify the player and do not post a duplicate marker in the original feed.
@@ -50,6 +52,16 @@ Use IDs rather than mutable channel names:
 
 - existing `RAW_SUBMISSIONS_CHANNEL_ID` for the source;
 - new `DUPES_CHANNEL_ID` for the private quarantine forum.
+
+One forum is preferable to a separate duplicate channel for every source. Discord currently permits 500 guild channels, but extra channels would still multiply permissions, configuration, and places to inspect. Forum posts are threads and do not count against the per-guild channel limit. A forum supports up to 20 available tags and up to 5 tags on one post, which is ample for the current source feeds and workflow states.
+
+Recommended `#dupes` tags:
+
+- source: `raw-submissions`, `raw-picasso`, or `s2j`;
+- reason: `exact-match` or `known-image`;
+- state when needed: `restored`.
+
+Store the source channel ID in the bot-authored post metadata as well as the human-readable tag. The ID controls restoration; the tag makes scanning easy. Never rely on a tag name alone for a destructive action.
 
 Forum events should be handled idempotently because Discord may deliver partial/cached objects or the process may observe both thread and starter-message events. A `processingSubmissionIds` set keyed by source thread/message ID is sufficient for the in-process implementation.
 
@@ -121,6 +133,7 @@ For a rolling duplicate:
 4. Confirm Discord returned a created destination thread.
 5. Delete the duplicate source thread from `#raw-submissions`.
 6. Record the new `#dupes` thread as an occurrence under the existing in-memory fingerprint entry.
+7. Add a ↩️ reaction to make restoration a one-click operator action.
 
 The copy-before-delete order is mandatory. If download, fingerprinting, copy, permissions, or Discord API calls fail, leave the original submission untouched.
 
@@ -140,12 +153,29 @@ Use `allowedMentions: { parse: [] }` so identity references do not send notifica
 
 The first copy stays in `#raw-submissions`; later copies go to `#dupes`. Do not attempt to infer ownership, authorship, or misconduct from matching pixels.
 
+## Restore reaction
+
+Treat ↩️ as **restore/keep**, not literally “not a duplicate.” Exact pixels can match correctly while both submissions are legitimate.
+
+Only an administrator or a user ID in `adminUserIds` can trigger restoration. The handler operates only on bot-created posts in the configured `#dupes` forum and requires valid stored source metadata.
+
+Discord cannot move a forum thread between parent forums. Restoration therefore:
+
+1. Fetches the quarantined post and attachment.
+2. Creates a new post in the original tagged source forum, preserving title, content, image, player identity, submission time, and any source tags that can be mapped safely by name.
+3. Adds the new source message ID to a one-use in-memory exemption set so the incoming-message handler does not immediately quarantine the restored copy again.
+4. Confirms the new source post exists.
+5. Adds the `restored` tag to the `#dupes` copy and archives it instead of deleting it.
+
+Keeping the archived quarantine copy provides a recovery trail at no infrastructure cost. If restoration fails at any step, leave the quarantine post active and reply with a concise failure marker; never delete either copy.
+
 ## Collaboration handling
 
 Two collaborators may legitimately submit the same drawing. Quarantine must therefore be reversible and must not erase the second identity.
 
 - Add `dupes` to the allowed source channels for both Contest Entry (`star`) and Send to Josh (`thumbs`).
 - The operator can open `#dupes` and approve the second collaborator normally when appropriate.
+- Alternatively, react ↩️ to return it to its original feed before approving it.
 - The cross-post remains attributed to the quarantined post's submitter.
 - Do not merge player identities into one contest entry automatically.
 - Do not tell either player that the submission was classified as a duplicate.
@@ -178,6 +208,8 @@ The primary cost is the one-time implementation and testing effort, not ongoing 
 - A missing/unwritable `#dupes` channel stays in `#raw-submissions`.
 - A failed quarantine copy stays in `#raw-submissions`.
 - A failed source deletion after a successful copy can leave both posts; log the two links clearly so it can be corrected.
+- A malformed or missing source tag/ID disables ↩️ restoration for that post.
+- A failed restore leaves the active quarantine post untouched.
 - Never delete based on filename, Discord attachment URL, byte size, perceptual similarity, or a partial hash.
 - Never delete the first occurrence through rolling duplicate logic.
 - Known-image deletion requires a full versioned exact fingerprint present in the reviewed repository file.
@@ -196,6 +228,10 @@ Unit tests:
 - a copy failure never calls source deletion;
 - successful copy calls source deletion exactly once;
 - repeated Discord events do not create repeated quarantine copies.
+- only authorized operator reactions can restore;
+- restore targets the stored source channel ID, not user-editable text or a tag name;
+- a restored post is exempted from immediate re-quarantine exactly once;
+- a successful restore archives and tags the quarantine copy only after the new source post exists.
 
 Live private acceptance test:
 
@@ -204,8 +240,9 @@ Live private acceptance test:
 3. Verify the first remains in `#raw-submissions`.
 4. Verify the second is copied to `#dupes` and only then removed from `#raw-submissions`.
 5. Approve the quarantined copy with both supported reaction routes and verify attribution.
-6. Simulate an unwritable `#dupes` channel and verify the source remains.
-7. Restart/redeploy and confirm that rolling history is intentionally forgotten while committed known-image rules still work.
+6. React ↩️ and verify a new copy returns to the tagged source without being quarantined again, while the `#dupes` copy becomes tagged `restored` and archived.
+7. Simulate an unwritable `#dupes` channel and verify the source remains.
+8. Restart/redeploy and confirm that rolling history is intentionally forgotten while committed known-image rules still work.
 
 ## Rollout
 
@@ -219,7 +256,7 @@ Gate: known identical/different fixtures classify correctly and memory remains s
 
 Enable copy-to-`#dupes` followed by source deletion for `#raw-submissions`. Keep known-image rules on `quarantine` initially.
 
-Gate: one week of operation produces no lost submissions; collaboration identities and approval routes work from `#dupes`.
+Gate: one week of operation produces no lost submissions; source tags, collaboration identities, approval routes, and ↩️ restoration work from the consolidated `#dupes` forum.
 
 ### Phase 3 — delete reviewed universal noise
 
