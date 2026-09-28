@@ -10,6 +10,8 @@ test('Doodle Board commands are unavailable in Doodle Board Devs', () => {
     assert.equal(commandAllowedInGuild('cleanup-old-threads', DOODLE_BOARDERS_GUILD_ID), true);
     assert.equal(commandAllowedInGuild('cleanup-old-threads', DOODLE_BOARD_DEVS_GUILD_ID), false);
     assert.equal(commandAllowedInGuild('ban-permanent', DOODLE_BOARD_DEVS_GUILD_ID), false);
+    assert.equal(commandAllowedInGuild('known-bad-add', DOODLE_BOARDERS_GUILD_ID), true);
+    assert.equal(commandAllowedInGuild('known-bad-add', DOODLE_BOARD_DEVS_GUILD_ID), false);
 });
 
 test('alert commands are unavailable in Doodle Boarders', () => {

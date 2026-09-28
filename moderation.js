@@ -1,5 +1,6 @@
 const { randomUUID } = require('crypto');
 const { DOODLE_BOARDERS_GUILD_ID } = require('./guilds');
+const { BLOCKED_BOARDS_CHANNEL_ID } = require('./gallery-safety-channels');
 
 const UNITY_PROJECT_ID = '78bb0c7c-645b-4cb2-ae06-d51d5c93420b';
 const UNITY_ENVIRONMENT_IDS = {
@@ -8,7 +9,6 @@ const UNITY_ENVIRONMENT_IDS = {
 };
 const MODERATION_CHANNEL_ID = '1528581029651288244';
 const ADDITIONAL_MODERATION_CHANNEL_NAMES = new Set([
-    'blocked-boards',
     'raw-submissions',
     'raw-picasso',
     's2j'
@@ -47,7 +47,14 @@ function normalizeRoleIds(roleIds) {
 
 function isModerationChannel({ guildId, channelId, channelName }) {
     return guildId === DOODLE_BOARDERS_GUILD_ID &&
-        (channelId === MODERATION_CHANNEL_ID || ADDITIONAL_MODERATION_CHANNEL_NAMES.has(channelName));
+        (channelId === MODERATION_CHANNEL_ID ||
+            channelId === BLOCKED_BOARDS_CHANNEL_ID ||
+            ADDITIONAL_MODERATION_CHANNEL_NAMES.has(channelName));
+}
+
+function isModerationOwner({ userId, roleIds }) {
+    return MODERATION_USER_IDS.has(userId) ||
+        normalizeRoleIds(roleIds).includes(MODERATION_ROLE_ID);
 }
 
 function authorizeModerationCommand({ userId, roleIds, guildId, channelId, channelName }) {
@@ -56,8 +63,11 @@ function authorizeModerationCommand({ userId, roleIds, guildId, channelId, chann
     }
 
     if (!isModerationChannel({ guildId, channelId, channelName })) {
-        const additionalChannels = [...ADDITIONAL_MODERATION_CHANNEL_NAMES]
-            .map(name => `#${name}`)
+        const additionalChannels = [
+            `<#${BLOCKED_BOARDS_CHANNEL_ID}>`,
+            ...[...ADDITIONAL_MODERATION_CHANNEL_NAMES]
+                .map(name => `#${name}`)
+        ]
             .join(', ');
         return {
             allowed: false,
@@ -65,9 +75,7 @@ function authorizeModerationCommand({ userId, roleIds, guildId, channelId, chann
         };
     }
 
-    const isNamedOwner = MODERATION_USER_IDS.has(userId);
-    const hasOwnerRole = normalizeRoleIds(roleIds).includes(MODERATION_ROLE_ID);
-    if (!isNamedOwner && !hasOwnerRole) {
+    if (!isModerationOwner({ userId, roleIds })) {
         return { allowed: false, message: 'This moderation command requires owner authorization.' };
     }
 
@@ -453,10 +461,13 @@ module.exports = {
     MODERATION_USER_IDS,
     UnityModerationClient,
     authorizeModerationCommand,
+    basicAuthorization,
     decodeCloudSaveValue,
     formatModerationAudit,
     formatModerationState,
     getNewYorkMidnightUtc,
+    isModerationOwner,
     isModerationChannel,
-    parseEnvironment
+    parseEnvironment,
+    UNITY_PROJECT_ID
 };

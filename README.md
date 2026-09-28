@@ -42,6 +42,22 @@ Owner-only Doodle Board moderation commands can be used only in `#banfeed`, `#bl
 
 Moderation writes are made through Unity Cloud Save Admin REST and read back before ContestBot reports success. The invoking moderator receives a private ephemeral result, and every verified write also creates a durable audit message in private `#banfeed`. ContestBot submits `moderationBanAdjusted` best-effort; an Analytics failure is shown as a warning and does not undo the verified Cloud Save result.
 
+### Gallery upload safety
+
+The exact-image registry uses three private channels with separate responsibilities:
+
+- `#known-bad-inbox` (`1554180848377663569`) holds owner-proposed reference PNGs and registry audit replies.
+- `#blocked-boards` (`1554180979009130556`) receives player attempts that match an already-published exact reference. Existing owner-only ban commands are permitted there.
+- `#detected-bad-feed` (`1553896700257509477`) is reserved for the later similarity-review pilot; it does not imply that a posted candidate is confirmed bad.
+
+Posting an attachment does not change the registry. In `#known-bad-inbox`, an owner must explicitly run one of these commands:
+
+- `/known-bad-add message-link:<link>` - Decode the one attached Doodle Board PNG, compute its canonical full-pixel digest, and add/reactivate it in the private Unity Cloud Save registry.
+- `/known-bad-revoke reference-id:<id> reason:<text>` - Revoke an active exact reference while retaining its audit history.
+- `/known-bad-list` - List active neutral reference IDs and the current manifest version.
+
+The bot accepts only a single `4098x2045` PNG per proposal. Raw images remain in the locked Discord inbox; Cloud Save stores the digest registry and audit metadata, not image bytes. Registry changes do not automatically publish a client manifest, so an owner command cannot silently change live game behavior.
+
 ## Workflow
 
 1. **Optional: Warm-up check**: Run `/status` command to ensure bot is awake and ready
@@ -68,7 +84,7 @@ These values belong in local `.env` or Render's secret environment settings. Nev
 | `UGS_CLI_SERVICE_KEY_ID` | Key ID for the `oculusid_lookups` Unity service account |
 | `UGS_CLI_SERVICE_SECRET_KEY` | Secret for the same Unity service account |
 
-The service account requires **Unity Environments Viewer** and **Cloud Save Editor**. ContestBot uses project `78bb0c7c-645b-4cb2-ae06-d51d5c93420b` and selects the fixed dev/production environment ID from `UNITY_ENVIRONMENT`.
+The service account requires **Unity Environments Viewer** and **Cloud Save Editor**. Those same credentials store the gallery-safety registry as private Game Data. ContestBot uses project `78bb0c7c-645b-4cb2-ae06-d51d5c93420b` and selects the fixed dev/production environment ID from `UNITY_ENVIRONMENT`.
 
 ### Production (Render.com)
 See `ai-plans/RENDER_SETUP.md` for deployment instructions.

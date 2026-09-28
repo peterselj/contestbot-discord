@@ -27,6 +27,15 @@ const {
     formatModerationState,
     isModerationChannel
 } = require('./moderation');
+const { KNOWN_BAD_INBOX_CHANNEL_ID } = require('./gallery-safety-channels');
+const {
+    GALLERY_SAFETY_COMMAND_NAMES,
+    MAX_PNG_BYTES,
+    UnityGallerySafetyRegistryClient,
+    authorizeGallerySafetyCommand,
+    buildManifest,
+    decodeCanonicalPng
+} = require('./gallery-upload-safety');
 const {
     editOriginalInteractionResponse,
     withHardTimeout
@@ -414,6 +423,54 @@ async function downloadFreshAttachment(message) {
     return { attachment: latestAttachment, imageFile };
 }
 
+async function loadKnownBadProposal(messageLink) {
+    const location = parseDiscordMessageLink(messageLink);
+    if (location.guildId !== DOODLE_BOARDERS_GUILD_ID) {
+        throw new Error(`The source message must be in <#${KNOWN_BAD_INBOX_CHANNEL_ID}>.`);
+    }
+
+    const sourceChannel = await client.channels.fetch(location.channelId);
+    const isKnownBadInbox = sourceChannel?.id === KNOWN_BAD_INBOX_CHANNEL_ID ||
+        sourceChannel?.parentId === KNOWN_BAD_INBOX_CHANNEL_ID;
+    if (!isKnownBadInbox) {
+        throw new Error(`The source message must be in <#${KNOWN_BAD_INBOX_CHANNEL_ID}>.`);
+    }
+    if (!sourceChannel?.isTextBased?.() || !sourceChannel.messages?.fetch) {
+        throw new Error('The known-bad inbox is not readable by ContestBot.');
+    }
+    const sourceMessage = await sourceChannel.messages.fetch({
+        message: location.messageId,
+        cache: false,
+        force: true
+    });
+    if (sourceMessage.attachments.size !== 1) {
+        throw new Error('The proposal message must contain exactly one PNG attachment.');
+    }
+
+    const attachment = sourceMessage.attachments.first();
+    const isPng = attachment.contentType === 'image/png' ||
+        String(attachment.name ?? '').toLowerCase().endsWith('.png');
+    if (!isPng) throw new Error('The proposal attachment must be a PNG.');
+    if (attachment.size <= 0 || attachment.size > MAX_PNG_BYTES) {
+        throw new Error(`The proposal PNG must be no larger than ${formatBytes(MAX_PNG_BYTES)}.`);
+    }
+
+    const response = await fetch(attachment.url, { signal: AbortSignal.timeout(20000) });
+    if (!response.ok) throw new Error(`Could not download the proposal PNG (HTTP ${response.status}).`);
+    const pngBytes = Buffer.from(await response.arrayBuffer());
+    if (pngBytes.length === 0 || pngBytes.length > MAX_PNG_BYTES) {
+        throw new Error(`The downloaded PNG must be no larger than ${formatBytes(MAX_PNG_BYTES)}.`);
+    }
+
+    const decoded = await decodeCanonicalPng(pngBytes);
+    return {
+        location,
+        sourceMessage,
+        attachment,
+        digest: decoded.digest
+    };
+}
+
 async function resolveTargetChannel(route, guildId) {
     if (route.targetChannelId) {
         const byId = await client.channels.fetch(route.targetChannelId).catch(() => null);
@@ -510,6 +567,33 @@ const moderationCommands = [
     ))
 ];
 
+const gallerySafetyCommands = [
+    new SlashCommandBuilder()
+        .setName('known-bad-add')
+        .setDescription('Add one reviewed Doodle Board image to the exact block registry (Owner only)')
+        .addStringOption(option =>
+            option.setName('message-link')
+                .setDescription('Copy Message Link on the one-image post in #known-bad-inbox')
+                .setMaxLength(300)
+                .setRequired(true)),
+    new SlashCommandBuilder()
+        .setName('known-bad-revoke')
+        .setDescription('Revoke one exact blocked-image reference (Owner only)')
+        .addStringOption(option =>
+            option.setName('reference-id')
+                .setDescription('Reference ID shown by /known-bad-add or /known-bad-list')
+                .setMaxLength(100)
+                .setRequired(true))
+        .addStringOption(option =>
+            option.setName('reason')
+                .setDescription('Required audit reason for the revocation')
+                .setMaxLength(500)
+                .setRequired(true)),
+    new SlashCommandBuilder()
+        .setName('known-bad-list')
+        .setDescription('List active exact blocked-image references (Owner only)')
+];
+
 const doodleBoardCommands = [
     setTargetCommand('set-star-target', config.routes.star.emoji),
     setTargetCommand('set-thumbs-target', config.routes.thumbs.emoji),
@@ -534,6 +618,7 @@ const doodleBoardCommands = [
             option.setName('days_old')
                 .setDescription('Delete threads older than this many days. Default: 45')
                 .setRequired(false)),
+    ...gallerySafetyCommands,
     ...moderationCommands,
 ];
 
@@ -1037,12 +1122,95 @@ client.on('interactionCreate', async interaction => {
             return;
         }
 
+        if (GALLERY_SAFETY_COMMAND_NAMES.has(commandName)) {
+            const authorization = authorizeGallerySafetyCommand({
+                guildId: interaction.guildId,
+                channelId: interaction.channelId,
+                parentChannelId: interaction.channel?.isThread?.()
+                    ? interaction.channel.parentId
+                    : null,
+                userId: user.id,
+                roleIds: interaction.member?.roles
+            });
+            if (!authorization.allowed) {
+                await interaction.reply({
+                    content: `❌ ${authorization.message}`,
+                    ephemeral: true,
+                    allowedMentions: { parse: [] }
+                });
+                return;
+            }
+
+            await interaction.deferReply();
+            const registryClient = new UnityGallerySafetyRegistryClient({
+                environment: process.env.UNITY_ENVIRONMENT,
+                keyId: process.env.UGS_CLI_SERVICE_KEY_ID,
+                secret: process.env.UGS_CLI_SERVICE_SECRET_KEY
+            });
+
+            if (commandName === 'known-bad-add') {
+                const messageLink = interaction.options.getString('message-link', true).trim();
+                const proposal = await loadKnownBadProposal(messageLink);
+                const result = await registryClient.addReference({
+                    digest: proposal.digest,
+                    actorId: user.id,
+                    sourceChannelId: proposal.location.channelId,
+                    sourceMessageId: proposal.location.messageId
+                });
+                const state = result.alreadyActive ? 'was already active' : 'is now active';
+                await interaction.editReply({
+                    content:
+                        `✅ Reference \`${result.reference.referenceId}\` ${state}.\n` +
+                        `Manifest version: **${result.registry.manifestVersion}**.\n` +
+                        `Source: ${messageLink}\n` +
+                        'This updates the private registry only; the game will not block it until a reviewed manifest is published.',
+                    allowedMentions: { parse: [] }
+                });
+                return;
+            }
+
+            if (commandName === 'known-bad-revoke') {
+                const referenceId = interaction.options.getString('reference-id', true).trim();
+                const reason = interaction.options.getString('reason', true).trim();
+                if (!reason) throw new Error('Reason cannot be blank.');
+                const result = await registryClient.revokeReference({
+                    referenceId,
+                    actorId: user.id,
+                    reason
+                });
+                const state = result.alreadyRevoked ? 'was already revoked' : 'has been revoked';
+                await interaction.editReply({
+                    content:
+                        `✅ Reference \`${result.reference.referenceId}\` ${state}.\n` +
+                        `Manifest version: **${result.registry.manifestVersion}**.\n` +
+                        `Reason: ${reason}`,
+                    allowedMentions: { parse: [] }
+                });
+                return;
+            }
+
+            const { registry } = await registryClient.readRegistry();
+            const manifest = buildManifest(registry);
+            const lines = manifest.entries.map(entry => `• \`${entry.referenceId}\``);
+            await interaction.editReply({
+                content: (
+                    `🛡️ **Active exact references: ${manifest.entries.length}**\n` +
+                    `Manifest version: **${manifest.manifestVersion}**\n` +
+                    (lines.length > 0 ? lines.join('\n') : 'No active references.')
+                ).slice(0, 1900),
+                allowedMentions: { parse: [] }
+            });
+            return;
+        }
+
         if (MODERATION_COMMAND_NAMES.has(commandName)) {
             // Slash commands used in forum posts have the post as their channel;
             // authorize against the parent forum's name in that case.
             const moderationChannel = {
                 guildId: interaction.guildId,
-                channelId: interaction.channelId,
+                channelId: interaction.channel?.isThread?.()
+                    ? interaction.channel.parentId
+                    : interaction.channelId,
                 channelName: interaction.channel?.isThread?.()
                     ? interaction.channel.parent?.name
                     : interaction.channel?.name
@@ -1427,7 +1595,8 @@ client.on('interactionCreate', async interaction => {
     } catch (error) {
         console.error(`Error handling /${commandName}:`, error);
 
-        const errorMessage = MODERATION_COMMAND_NAMES.has(commandName)
+        const errorMessage = MODERATION_COMMAND_NAMES.has(commandName) ||
+            GALLERY_SAFETY_COMMAND_NAMES.has(commandName)
             ? `❌ /${commandName} failed: ${error.message}`
             : '❌ An error occurred while processing the command.';
 

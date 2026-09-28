@@ -7,13 +7,19 @@
     "dev": "node index.js --inspect",
     "test": "node --experimental-test-isolation=none --test"
   },
-  "keywords": ["discord", "bot", "contest", "cross-posting"],
+  "keywords": [
+    "discord",
+    "bot",
+    "contest",
+    "cross-posting"
+  ],
   "author": "secret.password",
   "license": "ISC",
   "description": "Discord bot for cross-posting approved content from raw submissions to monthly contest forums",
   "dependencies": {
     "discord.js": "^14.21.0",
-    "dotenv": "^17.2.1"
+    "dotenv": "^17.2.1",
+    "sharp": "^0.35.5"
   },
   "engines": {
     "node": "22.x"
