@@ -63,6 +63,28 @@ test('PNG decoding produces the same top-to-bottom RGBA digest as Unity', async 
     assert.equal(decoded.digest, FIXTURE_DIGEST);
 });
 
+test('default decoder accepts the full-size saved gallery PNG without changing its pixels', async () => {
+    const png = await sharp({ create: {
+        width: 4096, height: 2048, channels: 4,
+        background: { r: 12, g: 34, b: 56, alpha: 1 }
+    } }).png().toBuffer();
+    const decoded = await decodeCanonicalPng(png);
+    assert.equal(decoded.width, 4096);
+    assert.equal(decoded.height, 2048);
+    assert.equal(decoded.rgba.length, 4096 * 2048 * 4);
+    assert.deepEqual([...decoded.rgba.subarray(0, 4)], [12, 34, 56, 255]);
+    assert.equal(decoded.digest, computeCanonicalDigest(4096, 2048, decoded.rgba));
+});
+
+test('default decoder rejects the live canvas dimensions and oversized PNGs', async () => {
+    for (const [width, height] of [[4098, 2045], [4097, 2048]]) {
+        const png = await sharp({ create: {
+            width, height, channels: 4, background: '#ffffff'
+        } }).png().toBuffer();
+        await assert.rejects(decodeCanonicalPng(png), /Expected a 4096x2048|pixel limit/);
+    }
+});
+
 test('known-bad controls require the configured inbox plus an owner identity or role', () => {
     assert.equal(authorizeGallerySafetyCommand({
         guildId: DOODLE_BOARDERS_GUILD_ID,

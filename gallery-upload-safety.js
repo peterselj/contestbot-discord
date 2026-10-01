@@ -16,8 +16,9 @@ const MANIFEST_SCHEMA_VERSION = 1;
 const REGISTRY_SCHEMA_VERSION = 1;
 const REGISTRY_CUSTOM_ID = 'gallery-upload-safety';
 const REGISTRY_KEY = 'registry';
-const EXPECTED_BOARD_WIDTH = 4098;
-const EXPECTED_BOARD_HEIGHT = 2045;
+// Match the saved gallery PNG, not the differently sized live canvas texture.
+const EXPECTED_BOARD_WIDTH = 4096;
+const EXPECTED_BOARD_HEIGHT = 2048;
 const MAX_PNG_BYTES = 12 * 1024 * 1024;
 const DIGEST_MAGIC = Buffer.from('DoodleBoardGalleryPixels\0', 'ascii');
 // The initial registry has no write lock yet. Serialize owner mutations within

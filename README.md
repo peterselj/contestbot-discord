@@ -57,7 +57,7 @@ Posting an attachment does not change the registry. In `#known-bad-inbox`, an ow
 - `/known-bad-revoke reference-id:<id> reason:<text>` - Revoke an active exact reference while retaining its audit history.
 - `/known-bad-list` - List active neutral reference IDs and the current manifest version.
 
-The bot accepts only a single `4098x2045` PNG per proposal. Raw images remain in the locked Discord inbox; Cloud Save stores the digest registry and audit metadata, not image bytes. Registry changes do not automatically publish a client manifest, so an owner command cannot silently change live game behavior.
+The bot accepts only a single `4096x2048` saved gallery PNG per proposal (not the `4098x2045` live canvas texture). Raw images remain in the locked Discord inbox; Cloud Save stores the digest registry and audit metadata, not image bytes. Registry changes do not automatically publish a client manifest, so an owner command cannot silently change live game behavior.
 
 Owner mutations are serialized within the single bot process, use write locks for existing data, and are read back before a success reply. Every result identifies its Unity environment. An uncertain write outcome asks the owner to run `/known-bad-list` before retrying. Run one bot instance; do not start a second copy against the same Discord application for acceptance testing.
 
