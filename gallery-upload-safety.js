@@ -1,4 +1,5 @@
 const { createHash, randomUUID } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const sharp = require('sharp');
 
 const { DOODLE_BOARDERS_GUILD_ID } = require('./guilds');
@@ -263,7 +264,8 @@ class UnityGallerySafetyRegistryClient {
 
             try {
                 const { registry: verified } = await this.readRegistry();
-                if (JSON.stringify(verified) !== JSON.stringify(registry)) {
+                // Cloud Save can reorder object keys; compare values, retaining array order and types.
+                if (!isDeepStrictEqual(verified, registry)) {
                     throw new Error('The saved registry differs from the requested change.');
                 }
             } catch (error) {
