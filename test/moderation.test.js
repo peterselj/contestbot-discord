@@ -13,6 +13,7 @@ const {
     parseEnvironment
 } = require('../moderation');
 const { DOODLE_BOARDERS_GUILD_ID, DOODLE_BOARD_DEVS_GUILD_ID } = require('../guilds');
+const { BLOCKED_BOARDS_CHANNEL_ID } = require('../gallery-safety-channels');
 
 const PETER_ID = '213304642925363202';
 const PLAYER_ID = 'testUnityPlayer123';
@@ -42,6 +43,22 @@ test('moderation authorization requires both an approved channel and an approved
         [...ADDITIONAL_MODERATION_CHANNEL_NAMES],
         ['raw-submissions', 'raw-picasso', 's2j']
     );
+
+    assert.equal(authorizeModerationCommand({
+        userId: PETER_ID,
+        roleIds: [],
+        guildId: DOODLE_BOARDERS_GUILD_ID,
+        channelId: BLOCKED_BOARDS_CHANNEL_ID,
+        channelName: 'renamed-private-channel'
+    }).allowed, true, 'the configured blocked-board channel is authorized by immutable ID');
+
+    assert.equal(authorizeModerationCommand({
+        userId: PETER_ID,
+        roleIds: [],
+        guildId: DOODLE_BOARDERS_GUILD_ID,
+        channelId: 'spoofed-channel',
+        channelName: 'blocked-boards'
+    }).allowed, false, 'a same-named channel cannot authorize moderation commands');
 
     assert.equal(authorizeModerationCommand({
         userId: PETER_ID,
