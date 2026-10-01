@@ -108,6 +108,7 @@ test('adding a reference writes the private registry with a new manifest version
         fetchImpl: async (url, options = {}) => {
             calls.push({ url: String(url), options });
             if (calls.length === 1) return jsonResponse({ results: [] });
+            if (calls.length === 3) return jsonResponse(registryItem(JSON.parse(calls[1].options.body).value));
             return jsonResponse({ writeLock: 'lock-2' });
         }
     });
@@ -178,6 +179,7 @@ test('revocation removes a reference from the manifest without deleting its audi
         fetchImpl: async (url, options = {}) => {
             calls.push({ url: String(url), options });
             if (calls.length === 1) return jsonResponse(registryItem(registry));
+            if (calls.length === 3) return jsonResponse(registryItem(JSON.parse(calls[1].options.body).value));
             return jsonResponse({ writeLock: 'lock-2' });
         }
     });
@@ -198,6 +200,7 @@ test('revocation removes a reference from the manifest without deleting its audi
 
 test('registry update retries an optimistic-write conflict against fresh state', async () => {
     const calls = [];
+    let saved;
     const client = new UnityGallerySafetyRegistryClient({
         environment: 'dev',
         keyId: 'key-id',
@@ -208,6 +211,8 @@ test('registry update retries an optimistic-write conflict against fresh state',
             if (calls.length === 1) return jsonResponse(registryItem(createEmptyRegistry(), 'stale-lock'));
             if (calls.length === 2) return jsonResponse({ detail: 'conflict' }, 409);
             if (calls.length === 3) return jsonResponse(registryItem(createEmptyRegistry(), 'fresh-lock'));
+            if (calls.length === 4) saved = JSON.parse(options.body).value;
+            if (calls.length === 5) return jsonResponse(registryItem(saved));
             return jsonResponse({ writeLock: 'new-lock' });
         }
     });
@@ -220,5 +225,62 @@ test('registry update retries an optimistic-write conflict against fresh state',
     });
 
     assert.equal(result.changed, true);
-    assert.deepEqual(calls, ['GET', 'POST', 'GET', 'POST']);
+    assert.deepEqual(calls, ['GET', 'POST', 'GET', 'POST', 'GET']);
+});
+
+test('simultaneous first approvals retain both references across command clients', async () => {
+    let saved = null;
+    let nextId = 0;
+    const fetchImpl = async (url, options = {}) => {
+        await new Promise(resolve => setTimeout(resolve, 1));
+        if (options.method === 'POST') {
+            saved = JSON.parse(options.body).value;
+            return jsonResponse({ writeLock: 'lock' });
+        }
+        return jsonResponse(saved ? registryItem(saved) : { results: [] });
+    };
+    const createClient = () => new UnityGallerySafetyRegistryClient({
+        environment: 'dev', keyId: 'key', secret: 'secret', fetchImpl,
+        uuid: () => String(++nextId)
+    });
+    await Promise.all([FIXTURE_DIGEST, 'a'.repeat(64)].map(digest => createClient().addReference({
+        digest, actorId: PETER_ID, sourceChannelId: KNOWN_BAD_INBOX_CHANNEL_ID, sourceMessageId: 'benign'
+    })));
+    assert.equal(saved.references.length, 2);
+    assert.equal(saved.audit.length, 2);
+    assert.equal(saved.manifestVersion, 3);
+});
+
+test('an unreadable response or missing existing write lock never overwrites the registry', async () => {
+    for (const payload of [{}, { results: [{ key: 'registry', value: createEmptyRegistry() }] }]) {
+        let writes = 0;
+        const client = new UnityGallerySafetyRegistryClient({
+            environment: 'dev', keyId: 'key', secret: 'secret',
+            fetchImpl: async (url, options = {}) => {
+                if (options.method === 'POST') writes++;
+                return jsonResponse(payload);
+            }
+        });
+        await assert.rejects(client.addReference({ digest: FIXTURE_DIGEST }), /unreadable|write lock/);
+        assert.equal(writes, 0);
+    }
+});
+
+test('accepted writes with failed verification warn the owner and are not repeated', async () => {
+    let reads = 0;
+    let writes = 0;
+    const client = new UnityGallerySafetyRegistryClient({
+        environment: 'dev', keyId: 'key', secret: 'secret',
+        fetchImpl: async (url, options = {}) => {
+            if (options.method === 'POST') {
+                writes++;
+                return jsonResponse({ writeLock: 'lock' });
+            }
+            reads++;
+            return jsonResponse({ results: [] });
+        }
+    });
+    await assert.rejects(client.addReference({ digest: FIXTURE_DIGEST }), /accepted.*read-back.*known-bad-list/);
+    assert.equal(writes, 1);
+    assert.equal(reads, 2);
 });

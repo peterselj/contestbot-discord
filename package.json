@@ -5,6 +5,7 @@
   "scripts": {
     "start": "node index.js",
     "dev": "node index.js --inspect",
+    "fingerprint-image": "node scripts/fingerprint-image.js",
     "test": "node --experimental-test-isolation=none --test"
   },
   "keywords": [

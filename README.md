@@ -17,6 +17,7 @@ A Discord bot that cross-posts approved content from source channels to target c
 - 🎛️ **Admin Commands**: Easy target switching per route via Discord commands
 - 🔒 **Security**: Protects private submission content from unauthorized access
 - 📱 **Image Re-Uploads**: Cross-posts own a fresh copy of each approved image
+- 🧹 **Exact Image Deduplication**: Moves repeated decoded-pixel matches to the private `#dupes` forum while preserving player attribution
 
 ## Commands
 
@@ -58,13 +59,16 @@ Posting an attachment does not change the registry. In `#known-bad-inbox`, an ow
 
 The bot accepts only a single `4098x2045` PNG per proposal. Raw images remain in the locked Discord inbox; Cloud Save stores the digest registry and audit metadata, not image bytes. Registry changes do not automatically publish a client manifest, so an owner command cannot silently change live game behavior.
 
+Owner mutations are serialized within the single bot process, use write locks for existing data, and are read back before a success reply. Every result identifies its Unity environment. An uncertain write outcome asks the owner to run `/known-bad-list` before retrying. Run one bot instance; do not start a second copy against the same Discord application for acceptance testing.
+
 ## Workflow
 
 1. **Optional: Warm-up check**: Run `/status` command to ensure bot is awake and ready
 2. Users submit content to a source channel
-3. Moderators review and react with ⭐ (regular contest), 🎨 (Picasso contest), or 👍 (boards) to approve posts
-4. Bot automatically cross-posts approved content to the matching route's target
-5. Admins update the ⭐ and 🎨 target forums monthly using `/set-star-target` and `/set-picasso-target`
+3. ContestBot keeps the first exact image and moves later matches to private `#dupes`
+4. Moderators review and react with ⭐ (regular contest), 🎨 (Picasso contest), or 👍 (boards) to approve posts
+5. Bot automatically cross-posts approved content to the matching route's target
+6. Admins update the ⭐ and 🎨 target forums monthly using `/set-star-target` and `/set-picasso-target`
 
 ## Setup
 
@@ -83,6 +87,7 @@ These values belong in local `.env` or Render's secret environment settings. Nev
 | `UNITY_ENVIRONMENT` | Exactly `dev` or `production`; no implicit default is used |
 | `UGS_CLI_SERVICE_KEY_ID` | Key ID for the `oculusid_lookups` Unity service account |
 | `UGS_CLI_SERVICE_SECRET_KEY` | Secret for the same Unity service account |
+| `DUPES_CHANNEL_ID` | Optional override for the private dupes forum; defaults to `1553881412036464801` |
 
 The service account requires **Unity Environments Viewer** and **Cloud Save Editor**. Those same credentials store the gallery-safety registry as private Game Data. ContestBot uses project `78bb0c7c-645b-4cb2-ae06-d51d5c93420b` and selects the fixed dev/production environment ID from `UNITY_ENVIRONMENT`.
 
@@ -98,6 +103,16 @@ Bot settings are stored in `config.json`:
 - `adminUserIds`: Array of Discord user IDs with admin access
 
 An old flat-format `config.json` is migrated to the routes format automatically on startup.
+
+### Exact image deduplication
+
+New images in `#raw-submissions`, `#raw-picasso`, and `#s2j` are decoded to canonical RGBA pixels and SHA-256 hashed. `#banfeed` is explicitly excluded. The first image remains in its source; an exact match seen during the process's rolling 45-day window is re-uploaded to private `#dupes`, and only after that copy succeeds is the source post removed. Errors fail open and leave the source untouched.
+
+The in-memory index has no database or persistent-disk cost and resets on a restart or deployment. `known-image-fingerprints.json` contains the small reviewed set that must survive restarts; all initial rules quarantine rather than delete. Decoding is serialized, capped at 25 MiB compressed and 12 million pixels, and uses a small Sharp cache.
+
+To review a new persistent image, run `npm run fingerprint-image -- path/to/image.png`, then add the printed full SHA-256 to `known-image-fingerprints.json` through a normal code review. Never derive a rule from a filename or partial hash.
+
+The quarantine post preserves the original player, source, caption, timestamp, and image. Approval reactions still credit that player. Reacting ↩️ as an administrator restores a fresh copy to the recorded source and archives the quarantine thread. The source ID stored by ContestBot is authoritative; forum tags are only operator-friendly labels. `/status` reports permissions, rule/index counts, the most recent fingerprint time, and the last dedupe error.
 
 ### Unity error alerts
 

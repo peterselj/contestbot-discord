@@ -60,6 +60,7 @@ const {
     DOODLE_BOARDERS_GUILD_ID,
     DOODLE_BOARD_DEVS_GUILD_ID
 } = require('./guilds');
+const { DedupeController } = require('./dedupe-controller');
 
 // Validate required environment variables
 if (!process.env.DISCORD_TOKEN) {
@@ -383,7 +384,7 @@ async function fetchAttachmentUrl(url) {
 async function downloadFreshAttachment(message) {
     let latestAttachment = null;
 
-    const imageFile = await withRetries(async () => {
+    const buffer = await withRetries(async () => {
         latestAttachment = await fetchFreshAttachment(message);
         if (!latestAttachment) {
             const error = new Error('Attachment missing after message re-fetch');
@@ -406,7 +407,7 @@ async function downloadFreshAttachment(message) {
                     sizeBytes: latestAttachment.size,
                     sizeHuman: formatBytes(latestAttachment.size),
                 });
-                return new AttachmentBuilder(buffer, { name: latestAttachment.name || 'image.png' });
+                return buffer;
             } catch (error) {
                 lastError = error;
                 console.warn(`Attachment fetch via ${item.label} failed for message ${message.id}`, {
@@ -420,7 +421,11 @@ async function downloadFreshAttachment(message) {
         throw lastError;
     }, `attachment download for message ${message.id}`, 4);
 
-    return { attachment: latestAttachment, imageFile };
+    return {
+        attachment: latestAttachment,
+        buffer,
+        imageFile: new AttachmentBuilder(buffer, { name: latestAttachment.name || 'image.png' })
+    };
 }
 
 async function loadKnownBadProposal(messageLink) {
@@ -470,6 +475,12 @@ async function loadKnownBadProposal(messageLink) {
         digest: decoded.digest
     };
 }
+const dedupeController = new DedupeController({
+    client,
+    guildId: DOODLE_BOARDERS_GUILD_ID,
+    getAdminUserIds: () => config.adminUserIds,
+    downloadAttachment: downloadFreshAttachment
+});
 
 async function resolveTargetChannel(route, guildId) {
     if (route.targetChannelId) {
@@ -829,6 +840,16 @@ client.once('ready', async () => {
         console.warn('Doodle Board Devs is unavailable; Unity alert rules were not loaded.');
     }
 
+    const dedupeGuild = client.guilds.cache.get(DOODLE_BOARDERS_GUILD_ID);
+    if (dedupeGuild) {
+        try {
+            const dedupeStatus = await dedupeController.status(dedupeGuild);
+            console.log('Image dedupe status', dedupeStatus);
+        } catch (error) {
+            console.error('Image dedupe permission validation failed; processing will fail open.', error);
+        }
+    }
+
     // Automatic thread limit enforcement: check weekly.
     // If active threads in #raw-submissions hit 750, delete oldest until count reaches 500.
     if (process.env.RAW_SUBMISSIONS_CHANNEL_ID) {
@@ -893,6 +914,10 @@ server.listen(PORT, () => {
 });
 
 client.on('messageCreate', async message => {
+    await dedupeController.handleMessage(message).catch(error => {
+        console.error('Unexpected dedupe message handler failure:', error);
+    });
+
     if (
         message.guild?.id !== DOODLE_BOARD_DEVS_GUILD_ID ||
         message.author?.id !== UNITY_ALERT_AUTHOR_ID
@@ -946,11 +971,6 @@ client.on('messageReactionAdd', async (reaction, user) => {
         }
     }
 
-    // Only process reactions matching a configured route's approval emoji
-    const routeEntry = Object.entries(config.routes).find(([, r]) => r.emoji === reaction.emoji.name);
-    if (!routeEntry) return;
-    const [routeKey, route] = routeEntry;
-
     const message = reaction.message;
 
     // Handle partial messages (needed to access author, attachments, and content)
@@ -963,18 +983,26 @@ client.on('messageReactionAdd', async (reaction, user) => {
         }
     }
 
+    if (await dedupeController.handleRestoreReaction(reaction, user)) return;
+
+    // Only process reactions matching a configured route's approval emoji
+    const routeEntry = Object.entries(config.routes).find(([, r]) => r.emoji === reaction.emoji.name);
+    if (!routeEntry) return;
+    const [routeKey, route] = routeEntry;
+
     if (message.guild?.id !== DOODLE_BOARDERS_GUILD_ID) return;
 
     const sourceChannel = message.channel;
     
     // For forum channels, we need to check the parent channel name
     const actualChannelName = sourceChannel.parent ? sourceChannel.parent.name : sourceChannel.name;
+    const effectiveSourceChannelName = dedupeController.effectiveSourceName(message);
 
-    console.log(`${route.emoji} reaction detected in: "${actualChannelName}" (post: "${sourceChannel.name}")`);
+    console.log(`${route.emoji} reaction detected in: "${actualChannelName}" (effective source: "${effectiveSourceChannelName}", post: "${sourceChannel.name}")`);
 
     // Security check: Only process reactions from the route's source channels
-    if (!route.sourceChannelNames.includes(actualChannelName)) {
-        console.log(`Ignoring ${route.emoji} reaction from channel: "${actualChannelName}" (route "${routeKey}" listens in ${describeSources(route)})`);
+    if (!route.sourceChannelNames.includes(effectiveSourceChannelName)) {
+        console.log(`Ignoring ${route.emoji} reaction from channel: "${effectiveSourceChannelName}" (route "${routeKey}" listens in ${describeSources(route)})`);
         return;
     }
 
@@ -1043,18 +1071,20 @@ client.on('messageReactionAdd', async (reaction, user) => {
         const imageFile = downloaded.imageFile;
 
         // Cross-post content: re-uploaded image + original submitter attribution
-        const crossPostContent = `Submitted by ${message.author}`;
+        const attribution = dedupeController.attribution(message);
+        const crossPostContent = `Submitted by <@${attribution.userId}>`;
 
         await withRetries(async () => {
             if (targetChannel.type === ChannelType.GuildForum) {
                 // For forum channels, create a new thread/post
                 // Use the original forum post title (thread name) as the new thread title
-                const threadTitle = sourceChannel.name || 'Approved Submission';
+                const threadTitle = attribution.metadata?.sourceTitle || sourceChannel.name || 'Approved Submission';
                 await targetChannel.threads.create({
                     name: threadTitle.slice(0, 100), // Discord limits thread titles to 100 chars
                     message: {
                         content: crossPostContent,
-                        files: [imageFile]
+                        files: [imageFile],
+                        allowedMentions: { parse: [] }
                     }
                 });
                 console.log(`✅ Successfully cross-posted as new forum thread in #${targetChannel.name}`);
@@ -1062,7 +1092,8 @@ client.on('messageReactionAdd', async (reaction, user) => {
                 // For regular text channels, send normally
                 await targetChannel.send({
                     content: crossPostContent,
-                    files: [imageFile]
+                    files: [imageFile],
+                    allowedMentions: { parse: [] }
                 });
                 console.log(`✅ Successfully cross-posted message to #${targetChannel.name}`);
             }
@@ -1161,6 +1192,7 @@ client.on('interactionCreate', async interaction => {
                 await interaction.editReply({
                     content:
                         `✅ Reference \`${result.reference.referenceId}\` ${state}.\n` +
+                        `Environment: **${registryClient.environment.name}**.\n` +
                         `Manifest version: **${result.registry.manifestVersion}**.\n` +
                         `Source: ${messageLink}\n` +
                         'This updates the private registry only; the game will not block it until a reviewed manifest is published.',
@@ -1182,6 +1214,7 @@ client.on('interactionCreate', async interaction => {
                 await interaction.editReply({
                     content:
                         `✅ Reference \`${result.reference.referenceId}\` ${state}.\n` +
+                        `Environment: **${registryClient.environment.name}**.\n` +
                         `Manifest version: **${result.registry.manifestVersion}**.\n` +
                         `Reason: ${reason}`,
                     allowedMentions: { parse: [] }
@@ -1195,6 +1228,7 @@ client.on('interactionCreate', async interaction => {
             await interaction.editReply({
                 content: (
                     `🛡️ **Active exact references: ${manifest.entries.length}**\n` +
+                    `Environment: **${registryClient.environment.name}**\n` +
                     `Manifest version: **${manifest.manifestVersion}**\n` +
                     (lines.length > 0 ? lines.join('\n') : 'No active references.')
                 ).slice(0, 1900),
@@ -1572,13 +1606,34 @@ client.on('interactionCreate', async interaction => {
                     { name: `${route.emoji} Approval Emoji`, value: route.emoji, inline: true }
                 ]);
 
+                let dedupeField = { name: '🧹 Image dedupe', value: '⚠️ Status unavailable', inline: false };
+                if (interaction.guild?.id === DOODLE_BOARDERS_GUILD_ID) {
+                    const dedupeStatus = await dedupeController.status(interaction.guild);
+                    const details = [
+                        ...dedupeStatus.rows,
+                        `Known rules: ${dedupeStatus.knownRuleCount}`,
+                        `45-day memory index: ${dedupeStatus.indexSize}`,
+                        dedupeStatus.lastFingerprintAt
+                            ? `Last fingerprint: ${dedupeStatus.lastFingerprintMs}ms at ${dedupeStatus.lastFingerprintAt}`
+                            : 'Last fingerprint: none since process start',
+                        dedupeStatus.knownRulesError ? `Rules error: ${dedupeStatus.knownRulesError}` : null,
+                        dedupeStatus.lastError ? `Last error: ${dedupeStatus.lastError}` : null
+                    ].filter(Boolean);
+                    dedupeField = {
+                        name: '🧹 Image dedupe',
+                        value: details.join('\n').slice(0, 1024),
+                        inline: false
+                    };
+                }
+
                 const statusEmbed = {
                     title: '🤖 Contest Bot Status',
                     fields: [
                         ...routeFields,
                         { name: '🔧 Bot Status', value: '✅ Online and Monitoring', inline: true },
                         { name: '⏱️ Uptime', value: uptimeStr, inline: true },
-                        { name: '📊 Ping', value: `${client.ws.ping}ms`, inline: true }
+                        { name: '📊 Ping', value: `${client.ws.ping}ms`, inline: true },
+                        dedupeField
                     ],
                     color: 0x00ff00,
                     timestamp: new Date(),

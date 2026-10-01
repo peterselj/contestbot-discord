@@ -20,6 +20,9 @@ const EXPECTED_BOARD_WIDTH = 4098;
 const EXPECTED_BOARD_HEIGHT = 2045;
 const MAX_PNG_BYTES = 12 * 1024 * 1024;
 const DIGEST_MAGIC = Buffer.from('DoodleBoardGalleryPixels\0', 'ascii');
+// The initial registry has no write lock yet. Serialize owner mutations within
+// the single bot process so two first approvals cannot overwrite one another.
+let registryUpdateQueue = Promise.resolve();
 
 const GALLERY_SAFETY_COMMAND_NAMES = new Set([
     'known-bad-add',
@@ -202,13 +205,20 @@ class UnityGallerySafetyRegistryClient {
         const url = this.registryUrl();
         url.searchParams.append('keys', REGISTRY_KEY);
         const response = await this.unityRequest(url, {}, [404]);
+        if (response.status !== 404 && !Array.isArray(response.data?.results)) {
+            throw new Error('Cloud Save returned an unreadable gallery-safety registry response.');
+        }
         const item = response.data?.results?.find(result => (result.key ?? result.Key) === REGISTRY_KEY);
         if (!item) {
             return { registry: createEmptyRegistry(), writeLock: null };
         }
+        const writeLock = item.writeLock ?? item.WriteLock;
+        if (!writeLock) {
+            throw new Error('The existing gallery-safety registry has no write lock; no changes were made.');
+        }
         return {
             registry: normalizeRegistry(item.value ?? item.Value),
-            writeLock: item.writeLock ?? item.WriteLock ?? null
+            writeLock
         };
     }
 
@@ -224,7 +234,13 @@ class UnityGallerySafetyRegistryClient {
         });
     }
 
-    async updateRegistry(mutate) {
+    updateRegistry(mutate) {
+        const result = registryUpdateQueue.then(() => this.updateRegistrySerialized(mutate));
+        registryUpdateQueue = result.catch(() => undefined);
+        return result;
+    }
+
+    async updateRegistrySerialized(mutate) {
         let lastConflict = null;
         for (let attempt = 0; attempt < 3; attempt++) {
             const { registry, writeLock } = await this.readRegistry();
@@ -233,11 +249,29 @@ class UnityGallerySafetyRegistryClient {
 
             try {
                 await this.writeRegistry(registry, writeLock);
-                return { registry, ...outcome };
             } catch (error) {
-                if (error.status !== 409) throw error;
+                if (error.status !== 409) {
+                    throw new Error(
+                        'Cloud Save did not confirm the registry write. Run /known-bad-list before retrying. ' +
+                        error.message
+                    );
+                }
                 lastConflict = error;
+                continue;
             }
+
+            try {
+                const { registry: verified } = await this.readRegistry();
+                if (JSON.stringify(verified) !== JSON.stringify(registry)) {
+                    throw new Error('The saved registry differs from the requested change.');
+                }
+            } catch (error) {
+                throw new Error(
+                    'Cloud Save accepted the write, but read-back did not verify it. ' +
+                    'Run /known-bad-list before retrying. ' + error.message
+                );
+            }
+            return { registry, ...outcome };
         }
         throw new Error(`Gallery-safety registry changed repeatedly; try the command again. ${lastConflict?.message ?? ''}`);
     }
