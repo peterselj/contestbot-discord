@@ -61,6 +61,7 @@ const {
     DOODLE_BOARD_DEVS_GUILD_ID
 } = require('./guilds');
 const { DedupeController } = require('./dedupe-controller');
+const { crossPostContent: formatCrossPostContent } = require('./crosspost-content');
 
 // Validate required environment variables
 if (!process.env.DISCORD_TOKEN) {
@@ -1072,7 +1073,7 @@ client.on('messageReactionAdd', async (reaction, user) => {
 
         // Cross-post content: re-uploaded image + original submitter attribution
         const attribution = dedupeController.attribution(message);
-        const crossPostContent = `Submitted by <@${attribution.userId}>`;
+        const crossPostContent = formatCrossPostContent(message, attribution);
 
         await withRetries(async () => {
             if (targetChannel.type === ChannelType.GuildForum) {
