@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { submissionPlayerName } = require('./crosspost-content');
 const {
     AttachmentBuilder,
     ChannelType,
@@ -149,6 +150,8 @@ class DedupeController {
             sourceAppliedTagNames: this.sourceTagNames(message),
             submitterUserId: message.author.id,
             submitterLabel: message.author.toString(),
+            submitterIsBot: Boolean(message.author.bot || message.webhookId),
+            playerName: submissionPlayerName(message),
             submittedAt: message.createdAt?.toISOString?.() ?? new Date().toISOString(),
             fingerprint
         };
