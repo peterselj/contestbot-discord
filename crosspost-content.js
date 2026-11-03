@@ -13,7 +13,7 @@ function cleanName(value) {
 }
 
 // Read explicitly labelled names, never an arbitrary ID or the whole submission body.
-function submissionPlayerName(message) {
+function submissionIdentity(message) {
     const candidates = [];
     for (const embed of message.embeds ?? []) {
         for (const field of embed.fields ?? []) {
@@ -31,11 +31,21 @@ function submissionPlayerName(message) {
             ]);
         }
     }
-    for (const label of PLAYER_LABELS) {
-        const candidate = candidates.find(([key, name]) => key === label && name);
-        if (candidate) return candidate[1];
-    }
-    return null;
+    const findName = labels => {
+        for (const label of labels) {
+            const candidate = candidates.find(([key, name]) => key === label && name);
+            if (candidate) return candidate[1];
+        }
+        return null;
+    };
+    return {
+        playerName: findName(PLAYER_LABELS),
+        oculusId: findName(['oculus id', 'oculus username', 'oculus name'])
+    };
+}
+
+function submissionPlayerName(message) {
+    return submissionIdentity(message).playerName;
 }
 
 function visibleText(value) {
@@ -44,14 +54,21 @@ function visibleText(value) {
 }
 
 function crossPostContent(message, attribution) {
-    const caption = `Submitted by <@${attribution.userId}>`;
+    const originalCaption = `Submitted by <@${attribution.userId}>`;
     const metadata = attribution.metadata;
     const automated = metadata ? metadata.submitterIsBot : (message.author.bot || Boolean(message.webhookId));
     // Old quarantine records lack the bot flag; their original title still carries context.
-    if (!automated && !(metadata && metadata.submitterIsBot === undefined)) return caption;
+    if (!automated && !(metadata && metadata.submitterIsBot === undefined)) return originalCaption;
+    const caption = `Submitted by **<@${attribution.userId}>**`;
 
-    const playerName = metadata?.playerName || (!metadata && submissionPlayerName(message));
-    if (playerName) return `${caption} on behalf of **${visibleText(playerName)}**`;
+    const identity = metadata || submissionIdentity(message);
+    const { playerName, oculusId } = identity;
+    if (playerName) {
+        const account = oculusId && oculusId.toLowerCase() !== playerName.toLowerCase()
+            ? ` (${visibleText(oculusId)})`
+            : '';
+        return `${caption} on behalf of **${visibleText(playerName)}**${account}`;
+    }
 
     // Preserve the source title without guessing which part of an unknown format is a name.
     const title = metadata
@@ -60,4 +77,4 @@ function crossPostContent(message, attribution) {
     return title ? `${caption}\nOriginal post: **${visibleText(title)}**` : caption;
 }
 
-module.exports = { crossPostContent, submissionPlayerName };
+module.exports = { crossPostContent, submissionIdentity, submissionPlayerName };
