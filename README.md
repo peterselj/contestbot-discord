@@ -17,7 +17,7 @@ A Discord bot that cross-posts approved content from source channels to target c
 - 🎛️ **Admin Commands**: Easy target switching per route via Discord commands
 - 🔒 **Security**: Protects private submission content from unauthorized access
 - 📱 **Image Re-Uploads**: Cross-posts own a fresh copy of each approved image
-- 👤 **Player Attribution**: Automated submissions include an explicitly labelled player name in the caption for both forum and text targets. When no labelled name is available, the original forum title is included for context. Attribution survives quarantine and restoration; captions do not ping users.
+- 👤 **Player Attribution**: Automated submissions include the player name and Oculus ID, for example: Submitted by **@S2JBot** on behalf of **Daisy Malcom** (Brayleze145). Both forum and text targets use this caption. Missing account IDs are omitted; when no labelled name is available, the original forum title is included for context. Attribution survives quarantine and restoration; captions do not ping users.
 - 🧹 **Exact Image Deduplication**: Moves repeated decoded-pixel matches to the private `#dupes` forum while preserving player attribution
 
 ## Commands
