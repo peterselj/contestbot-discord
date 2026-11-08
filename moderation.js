@@ -18,7 +18,7 @@ const MODERATION_USER_IDS = new Set([
     '1293731107459829851'
 ]);
 const MODERATION_ROLE_ID = '1415893571151724586';
-const MODERATION_KEYS = ['oculusId', 'tempBanUntilV2', 'permaBan'];
+const MODERATION_KEYS = ['tempBanUntilV2', 'permaBan'];
 const MODERATION_COMMAND_NAMES = new Set([
     'ban-status',
     'ban-until',
@@ -208,11 +208,12 @@ class UnityModerationClient {
         this.onStage = onStage;
     }
 
-    playerItemsUrl(playerId, keys = []) {
+    playerItemsUrl(playerId, keys = [], protectedData = true) {
         const encodedPlayerId = encodeURIComponent(playerId);
         const url = new URL(
             `https://services.api.unity.com/cloud-save/v1/data/projects/${UNITY_PROJECT_ID}` +
-            `/environments/${this.environment.id}/players/${encodedPlayerId}/items`
+            `/environments/${this.environment.id}/players/${encodedPlayerId}` +
+            `${protectedData ? '/protected' : ''}/items`
         );
         for (const key of keys) url.searchParams.append('keys', key);
         return url;
@@ -237,28 +238,61 @@ class UnityModerationClient {
         return text ? JSON.parse(text) : null;
     }
 
-    async readState(playerId) {
-        const payload = await this.unityRequest(this.playerItemsUrl(playerId, MODERATION_KEYS));
-        const items = payload?.results ?? payload?.Results ?? [];
-        const state = {
-            oculusId: null,
-            tempBanUntilV2: null,
-            permaBan: null
-        };
-        for (const item of items) {
-            const key = item.key ?? item.Key;
-            if (Object.hasOwn(state, key)) {
-                state[key] = decodeCloudSaveValue(item.value ?? item.Value);
-            }
-        }
-        return state;
+    async readItems(playerId, keys, protectedData = true) {
+        const payload = await this.unityRequest(this.playerItemsUrl(playerId, keys, protectedData));
+        const items = payload?.results ?? payload?.Results;
+        if (!Array.isArray(items)) throw new Error('Cloud Save returned an unreadable item list.');
+        return new Map(items.map(item => [item.key ?? item.Key, {
+            value: decodeCloudSaveValue(item.value ?? item.Value),
+            writeLock: item.writeLock ?? item.WriteLock
+        }]));
     }
 
-    async writeKey(playerId, key, value) {
-        await this.unityRequest(this.playerItemsUrl(playerId), {
+    async readSnapshot(playerId) {
+        const items = await this.readItems(playerId, MODERATION_KEYS);
+        const permanent = items.get('permaBan')?.value;
+        const timeout = items.get('tempBanUntilV2')?.value;
+        if ((permanent != null && typeof permanent !== 'boolean') ||
+            (timeout != null && typeof timeout !== 'string')) {
+            throw new Error('Protected moderation state has an unreadable value.');
+        }
+        const profile = await this.readItems(playerId, ['oculusId'], false);
+        const state = {
+            oculusId: profile.get('oculusId')?.value ?? null,
+            tempBanUntilV2: items.get('tempBanUntilV2')?.value ?? null,
+            permaBan: items.get('permaBan')?.value ?? null
+        };
+        return { state, items };
+    }
+
+    async readState(playerId) {
+        return (await this.readSnapshot(playerId)).state;
+    }
+
+    async writeKey(playerId, key, value, writeLock, protectedData = true) {
+        const item = { key, value };
+        if (writeLock != null) item.writeLock = writeLock;
+        await this.unityRequest(this.playerItemsUrl(playerId, [], protectedData), {
             method: 'POST',
-            body: JSON.stringify({ key, value })
+            body: JSON.stringify(item)
         });
+    }
+
+    async mirrorKey(playerId, key, value) {
+        // Read the mirror version first so a newer backend mirror wins a race.
+        const legacy = await this.readItems(playerId, [key], false);
+        const authority = await this.readItems(playerId, [key]);
+        if (authority.get(key)?.value !== value) {
+            throw new Error('Protected state changed before compatibility mirroring.');
+        }
+        if (legacy.get(key)?.value !== value) {
+            if (legacy.has(key) && legacy.get(key).writeLock == null) {
+                throw new Error('Default mirror has no write lock.');
+            }
+            await this.writeKey(playerId, key, value, legacy.get(key)?.writeLock, false);
+        }
+        const verified = await this.readItems(playerId, [key], false);
+        if (verified.get(key)?.value !== value) throw new Error('Default mirror read-back differed.');
     }
 
     async emitAdjustmentEvent({
@@ -306,8 +340,10 @@ class UnityModerationClient {
     }
 
     async applyCommand({ commandName, playerId, date, days, reason }) {
+        if (typeof playerId !== 'string' || !playerId.trim()) throw new Error('Player ID is required.');
+        if (typeof reason !== 'string' || !reason.trim()) throw new Error('Reason cannot be blank.');
         this.onStage('pre-read-start');
-        const before = await this.readState(playerId);
+        const { state: before, items } = await this.readSnapshot(playerId);
         this.onStage('pre-read-complete');
         let key;
         let value;
@@ -345,9 +381,12 @@ class UnityModerationClient {
         }
 
         const previousValue = before[key];
+        if (items.has(key) && items.get(key).writeLock == null) {
+            throw new Error('Protected state has no write lock; run /ban-status before retrying.');
+        }
         this.onStage('write-start', { key });
         try {
-            await this.writeKey(playerId, key, value);
+            await this.writeKey(playerId, key, value, items.get(key)?.writeLock);
         } catch (error) {
             this.onStage('write-unconfirmed', { key, error: error.message });
             throw new Error(
@@ -371,6 +410,17 @@ class UnityModerationClient {
             throw new Error(
                 `Cloud Save accepted the write, but ${key} did not verify. ` +
                 'Do not retry this command; run /ban-status first.'
+            );
+        }
+
+        try {
+            this.onStage('mirror-start', { key });
+            await this.mirrorKey(playerId, key, value);
+            this.onStage('mirror-verified', { key });
+        } catch (error) {
+            throw new Error(
+                'Protected moderation was verified, but the Default compatibility mirror is incomplete or unconfirmed. ' +
+                `Do not retry this command; run /ban-status first. ${error.message}`
             );
         }
 

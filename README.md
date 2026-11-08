@@ -42,7 +42,7 @@ Owner-only Doodle Board moderation commands can be used only in `#banfeed`, `#bl
 - `/ban-permanent player-id:<id> reason:<text>` - Set the permanent ban
 - `/ban-remove-permanent player-id:<id> reason:<text>` - Remove only the permanent ban
 
-Moderation writes are made through Unity Cloud Save Admin REST and read back before ContestBot reports success. The invoking moderator receives a private ephemeral result, and every verified write also creates a durable audit message in private `#banfeed`. ContestBot submits `moderationBanAdjusted` best-effort; an Analytics failure is shown as a warning and does not undo the verified Cloud Save result.
+Moderation reads and writes use Protected Player Data through Unity Cloud Save Admin REST. The Default `oculusId` is a lookup label only; Default ban values never become authority. Existing slash names and arguments are unchanged. Writes use existing-item write locks, verify Protected, then conditionally mirror the affected ban key to Default for supported older clients and verify that mirror before reporting success. A conflict or uncertain/partial result asks the operator to inspect `/ban-status` before retrying; the bot never rolls back newer Protected data. The invoking moderator receives a private ephemeral result, and every verified write also creates a durable audit message in private `#banfeed`. ContestBot submits `moderationBanAdjusted` best-effort; an Analytics failure is shown as a warning and does not undo the verified Cloud Save result.
 
 ### Gallery upload safety
 

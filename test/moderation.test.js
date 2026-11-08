@@ -38,6 +38,53 @@ function jsonResponse(payload, status = 200) {
     });
 }
 
+
+// An in-memory Cloud Save service keeps the two access classes independent.
+function fakeCloud(options = {}) {
+    const defaults = { oculusId: 'TestQuestUser', tempBanUntilV2: '2026-08-01T04:00:00.000Z', permaBan: false };
+    const stores = { protected: { ...(options.protectedState ?? defaults) }, default: { ...(options.defaultState ?? defaults) } };
+    const locks = { protected: {}, default: {} };
+    for (const kind of Object.keys(stores)) for (const key of Object.keys(stores[kind])) locks[kind][key] = 1;
+    const calls = [];
+    let protectedWrites = 0;
+    const fetchImpl = async (input, init = {}) => {
+        const url = new URL(input); calls.push({ url: String(url), options: init });
+        if (url.hostname === 'collect.analytics.unity3d.com') return new Response(null, { status: options.analyticsStatus ?? 204 });
+        assert.match(url.pathname, /\/players\/[^/]+\/(protected\/)?items$/);
+        const kind = url.pathname.endsWith('/protected/items') ? 'protected' : 'default';
+        if (init.method === 'POST') {
+            const item = JSON.parse(init.body);
+            if (kind === 'protected' && options.conflict) {
+                stores.protected[item.key] = 'newer concurrent value'; locks.protected[item.key] += 1;
+            }
+            if (item.writeLock != null && item.writeLock !== `${item.key}:${locks[kind][item.key]}`) return jsonResponse({}, 409);
+            if (kind === 'default' && options.failMirror) return jsonResponse({}, 503);
+            stores[kind][item.key] = item.value; locks[kind][item.key] = (locks[kind][item.key] ?? 0) + 1;
+            if (kind === 'protected') {
+                protectedWrites += 1;
+                if (options.failWrite) throw new Error('connection closed before response');
+            }
+            return new Response(null, { status: 204 });
+        }
+        if (kind === 'protected' && options.malformed) return jsonResponse({ unexpected: true });
+        if (kind === 'protected' && protectedWrites && options.failReadback) throw new Error('network unavailable');
+        if (kind === 'default' && protectedWrites && options.changeBeforeMirror && url.searchParams.get('keys') !== 'oculusId') {
+            stores.protected.permaBan = false; locks.protected.permaBan += 1;
+        }
+        const results = url.searchParams.getAll('keys').filter(key => Object.hasOwn(stores[kind], key)).map(key => ({
+            key, value: JSON.stringify(kind === 'protected' && protectedWrites && options.mismatch && key === 'permaBan' ? false : stores[kind][key]),
+            ...(options.noLocks ? {} : { writeLock: `${key}:${locks[kind][key]}` })
+        }));
+        return jsonResponse({ results });
+    };
+    return { stores, calls, fetchImpl, writes: () => calls.filter(c => c.options.method === 'POST' && !c.url.includes('analytics')) };
+}
+function clientFor(server, options = {}) {
+    return new UnityModerationClient({ environment: 'dev', keyId: 'key-id', secret: 'secret',
+        now: () => new Date('2026-07-21T16:00:00.000Z'),
+        uuid: () => '11111111-2222-4333-8444-555555555555', fetchImpl: server.fetchImpl, ...options });
+}
+
 test('moderation authorization requires both an approved channel and an approved identity or role', () => {
     assert.deepEqual(
         [...ADDITIONAL_MODERATION_CHANNEL_NAMES],
@@ -142,107 +189,29 @@ test('Unity credentials are trimmed before Basic authorization is constructed', 
 });
 
 test('a first-time player can receive a permanent ban without existing Cloud Save keys', async () => {
-    const calls = [];
-    const client = new UnityModerationClient({
-        environment: 'production',
-        keyId: 'key-id',
-        secret: 'secret',
-        fetchImpl: async (url, options = {}) => {
-            calls.push({ url: String(url), options });
-            if (calls.length === 1) return jsonResponse({ results: [] });
-            if (calls.length === 2) return new Response(null, { status: 204 });
-            if (calls.length === 3) {
-                return jsonResponse({ results: [{ key: 'permaBan', value: 'true' }] });
-            }
-            return new Response(null, { status: 204 });
-        },
-        uuid: () => '11111111-2222-4333-8444-555555555555'
-    });
-
-    const result = await client.applyCommand({
-        commandName: 'ban-permanent',
-        playerId: FIRST_TIME_PLAYER_ID,
-        reason: 'Inappropriate contest submission'
-    });
-
-    assert.deepEqual(result.before, {
-        oculusId: null,
-        tempBanUntilV2: null,
-        permaBan: null
-    });
-    assert.equal(result.after.oculusId, null);
+    const server = fakeCloud({ protectedState: {}, defaultState: {} });
+    const result = await clientFor(server, { environment: 'production' }).applyCommand({ commandName: 'ban-permanent', playerId: FIRST_TIME_PLAYER_ID, reason: 'Owner review' });
+    assert.deepEqual(result.before, { oculusId: null, tempBanUntilV2: null, permaBan: null });
     assert.equal(result.after.permaBan, true);
-    assert.deepEqual(JSON.parse(calls[1].options.body), { key: 'permaBan', value: true });
-
-    const analytics = JSON.parse(calls[3].options.body);
-    assert.equal(analytics.userID, FIRST_TIME_PLAYER_ID);
-    assert.equal(analytics.eventParams.targetOculusId, '');
+    assert.equal(server.stores.protected.permaBan, true); assert.equal(server.stores.default.permaBan, true);
+    assert.match(server.writes()[0].url, /\/protected\/items$/);
+    assert.doesNotMatch(server.writes()[1].url, /\/protected\//);
+    const audit = JSON.parse(server.calls.find(c => c.url.includes('analytics')).options.body);
+    assert.equal(audit.userID, FIRST_TIME_PLAYER_ID); assert.equal(audit.eventParams.targetOculusId, '');
 });
 
 test('a permanent ban can be removed when Oculus metadata is still absent', async () => {
-    let call = 0;
-    const client = new UnityModerationClient({
-        environment: 'production',
-        keyId: 'key-id',
-        secret: 'secret',
-        fetchImpl: async (url, options = {}) => {
-            call += 1;
-            if (call === 1) {
-                return jsonResponse({ results: [{ key: 'permaBan', value: 'true' }] });
-            }
-            if (call === 2) {
-                assert.deepEqual(JSON.parse(options.body), { key: 'permaBan', value: false });
-                return new Response(null, { status: 204 });
-            }
-            if (call === 3) {
-                return jsonResponse({ results: [{ key: 'permaBan', value: 'false' }] });
-            }
-            return new Response(null, { status: 204 });
-        }
-    });
-
-    const result = await client.applyCommand({
-        commandName: 'ban-remove-permanent',
-        playerId: FIRST_TIME_PLAYER_ID,
-        reason: 'Appeal approved'
-    });
-
-    assert.equal(result.after.oculusId, null);
-    assert.equal(result.after.permaBan, false);
+    const server = fakeCloud({ protectedState: { permaBan: true, tempBanUntilV2: '2026-09-01T00:00:00Z' }, defaultState: { permaBan: true } });
+    const result = await clientFor(server).applyCommand({ commandName: 'ban-remove-permanent', playerId: FIRST_TIME_PLAYER_ID, reason: 'Appeal approved' });
+    assert.equal(result.after.oculusId, null); assert.equal(result.after.permaBan, false);
+    assert.equal(server.stores.default.permaBan, false); assert.equal(server.stores.protected.tempBanUntilV2, '2026-09-01T00:00:00Z');
 });
 
 test('a first-time player can receive a temporary ban without existing Cloud Save keys', async () => {
-    let call = 0;
-    const expiry = '2026-09-30T04:00:00.000Z';
-    const client = new UnityModerationClient({
-        environment: 'production',
-        keyId: 'key-id',
-        secret: 'secret',
-        fetchImpl: async (url, options = {}) => {
-            call += 1;
-            if (call === 1) return jsonResponse({ results: [] });
-            if (call === 2) {
-                assert.deepEqual(JSON.parse(options.body), { key: 'tempBanUntilV2', value: expiry });
-                return new Response(null, { status: 204 });
-            }
-            if (call === 3) {
-                return jsonResponse({
-                    results: [{ key: 'tempBanUntilV2', value: JSON.stringify(expiry) }]
-                });
-            }
-            return new Response(null, { status: 204 });
-        }
-    });
-
-    const result = await client.applyCommand({
-        commandName: 'ban-until',
-        playerId: FIRST_TIME_PLAYER_ID,
-        date: '2026-09-30',
-        reason: 'Inappropriate contest submission'
-    });
-
-    assert.equal(result.after.oculusId, null);
-    assert.equal(result.after.tempBanUntilV2, expiry);
+    const server = fakeCloud({ protectedState: {}, defaultState: {} });
+    const result = await clientFor(server).applyCommand({ commandName: 'ban-until', playerId: FIRST_TIME_PLAYER_ID, date: '2026-09-30', reason: 'Owner review' });
+    assert.equal(result.after.oculusId, null); assert.equal(result.after.tempBanUntilV2, '2026-09-30T04:00:00.000Z');
+    assert.equal(server.stores.default.tempBanUntilV2, result.after.tempBanUntilV2);
 });
 
 test('empty moderation state is displayed as unindexed and unset', () => {
@@ -258,54 +227,20 @@ test('empty moderation state is displayed as unindexed and unset', () => {
 });
 
 test('a moderation write uses the enforced key, verifies it, and emits the approved audit shape', async () => {
-    const calls = [];
-    const fetchImpl = async (url, options = {}) => {
-        calls.push({ url: String(url), options });
-        if (calls.length === 1) return jsonResponse(cloudState());
-        if (calls.length === 2) return new Response(null, { status: 204 });
-        if (calls.length === 3) return jsonResponse(cloudState({ permaBan: true }));
-        return new Response(null, { status: 204 });
-    };
-    const client = new UnityModerationClient({
-        environment: 'dev',
-        keyId: 'key-id',
-        secret: 'secret',
-        fetchImpl,
-        now: () => new Date('2026-07-21T16:00:00.000Z'),
-        uuid: () => '11111111-2222-4333-8444-555555555555'
-    });
-
-    const result = await client.applyCommand({
-        commandName: 'ban-permanent',
-        playerId: PLAYER_ID,
-        reason: 'Confirmed owner review'
-    });
-
-    assert.equal(result.after.permaBan, true);
-    assert.equal(result.analyticsWarning, null);
-    assert.deepEqual(
-        new URL(calls[0].url).searchParams.getAll('keys'),
-        ['oculusId', 'tempBanUntilV2', 'permaBan']
-    );
-    assert.deepEqual(JSON.parse(calls[1].options.body), { key: 'permaBan', value: true });
-    assert.match(calls[1].options.headers.Authorization, /^Basic /);
-    assert.doesNotMatch(calls[1].options.headers.Authorization, /secret/);
-
-    const audit = JSON.parse(calls[3].options.body);
-    assert.equal(audit.eventName, 'moderationBanAdjusted');
-    assert.equal(audit.unityPlayerID, PLAYER_ID);
-    assert.deepEqual(audit.eventParams, {
-        moderationCaseId: '11111111222243338444555555555555',
-        targetUnityPlayerId: PLAYER_ID,
-        targetOculusId: 'TestQuestUser',
-        deploymentEnvironment: 'dev',
-        moderationSource: 'manual_admin',
-        moderationAction: 'permanent',
-        previousBanValue: 'False',
-        newBanValue: 'True',
-        adjustmentReason: 'Confirmed owner review'
-    });
-    assert.equal(result.moderationCaseId, '11111111222243338444555555555555');
+    const server = fakeCloud();
+    const result = await clientFor(server).applyCommand({ commandName: 'ban-permanent', playerId: PLAYER_ID, reason: 'Confirmed owner review' });
+    assert.equal(result.after.permaBan, true); assert.equal(result.analyticsWarning, null);
+    assert.deepEqual(new URL(server.calls[0].url).searchParams.getAll('keys'), ['tempBanUntilV2', 'permaBan']);
+    assert.match(server.calls[0].url, /\/protected\/items\?/);
+    assert.deepEqual(JSON.parse(server.writes()[0].options.body), { key: 'permaBan', value: true, writeLock: 'permaBan:1' });
+    assert.deepEqual(JSON.parse(server.writes()[1].options.body), { key: 'permaBan', value: true, writeLock: 'permaBan:1' });
+    assert.match(server.writes()[0].options.headers.Authorization, /^Basic /);
+    assert.doesNotMatch(server.writes()[0].options.headers.Authorization, /secret/);
+    const audit = JSON.parse(server.calls.find(c => c.url.includes('analytics')).options.body);
+    assert.equal(audit.eventName, 'moderationBanAdjusted'); assert.equal(audit.unityPlayerID, PLAYER_ID);
+    assert.deepEqual(audit.eventParams, { moderationCaseId: '11111111222243338444555555555555', targetUnityPlayerId: PLAYER_ID,
+        targetOculusId: 'TestQuestUser', deploymentEnvironment: 'dev', moderationSource: 'manual_admin', moderationAction: 'permanent',
+        previousBanValue: 'False', newBanValue: 'True', adjustmentReason: 'Confirmed owner review' });
 });
 
 test('durable Discord moderation audit contains the verified indexed target and case', () => {
@@ -356,102 +291,84 @@ test('durable Discord moderation audit labels missing Oculus metadata as not ind
 });
 
 test('a verified Cloud Save write remains successful when Analytics fails', async () => {
-    let call = 0;
-    const fetchImpl = async () => {
-        call += 1;
-        if (call === 1) return jsonResponse(cloudState());
-        if (call === 2) return new Response(null, { status: 204 });
-        if (call === 3) return jsonResponse(cloudState({ tempBanUntilV2: '' }));
-        return new Response('unavailable', { status: 503 });
-    };
-    const client = new UnityModerationClient({
-        environment: 'production',
-        keyId: 'key-id',
-        secret: 'secret',
-        fetchImpl
-    });
-
-    const result = await client.applyCommand({
-        commandName: 'ban-clear-temporary',
-        playerId: PLAYER_ID,
-        reason: 'Appeal approved'
-    });
-
-    assert.equal(result.after.tempBanUntilV2, '');
+    const server = fakeCloud({ analyticsStatus: 503 });
+    const result = await clientFor(server).applyCommand({ commandName: 'ban-clear-temporary', playerId: PLAYER_ID, reason: 'Appeal approved' });
+    assert.equal(result.after.tempBanUntilV2, ''); assert.equal(server.stores.default.tempBanUntilV2, '');
     assert.match(result.analyticsWarning, /HTTP 503/);
 });
 
 test('a write is not reported as successful when Cloud Save read-back differs', async () => {
-    let call = 0;
-    const fetchImpl = async () => {
-        call += 1;
-        if (call === 2) return new Response(null, { status: 204 });
-        return jsonResponse(cloudState({ permaBan: false }));
-    };
-    const client = new UnityModerationClient({
-        environment: 'dev',
-        keyId: 'key-id',
-        secret: 'secret',
-        fetchImpl
-    });
-
-    await assert.rejects(
-        client.applyCommand({
-            commandName: 'ban-permanent',
-            playerId: PLAYER_ID,
-            reason: 'Test verification'
-        }),
-        /did not verify/
-    );
-    assert.equal(call, 3);
+    const server = fakeCloud({ mismatch: true });
+    await assert.rejects(clientFor(server).applyCommand({ commandName: 'ban-permanent', playerId: PLAYER_ID, reason: 'Test verification' }), /did not verify/);
+    assert.equal(server.writes().length, 1);
 });
 
 test('a failed read-back warns operators not to repeat a potentially accepted write', async () => {
-    let call = 0;
-    const fetchImpl = async () => {
-        call += 1;
-        if (call === 1) return jsonResponse(cloudState());
-        if (call === 2) return new Response(null, { status: 204 });
-        throw new Error('network unavailable');
-    };
-    const client = new UnityModerationClient({
-        environment: 'dev',
-        keyId: 'key-id',
-        secret: 'secret',
-        fetchImpl
-    });
-
-    await assert.rejects(
-        client.applyCommand({
-            commandName: 'ban-extend',
-            playerId: PLAYER_ID,
-            days: 1,
-            reason: 'Test uncertain write result'
-        }),
-        /Do not retry this command; run \/ban-status first/
-    );
+    const server = fakeCloud({ failReadback: true });
+    await assert.rejects(clientFor(server).applyCommand({ commandName: 'ban-extend', playerId: PLAYER_ID, days: 1, reason: 'Test uncertainty' }), /Do not retry this command; run \/ban-status first/);
+    assert.equal(server.writes().length, 1);
 });
 
 test('a failed write request is treated as an unknown outcome and must not be retried blindly', async () => {
-    let call = 0;
-    const client = new UnityModerationClient({
-        environment: 'dev',
-        keyId: 'key-id',
-        secret: 'secret',
-        fetchImpl: async () => {
-            call += 1;
-            if (call === 1) return jsonResponse(cloudState());
-            throw new Error('connection closed before the response');
-        }
-    });
+    const server = fakeCloud({ failWrite: true });
+    await assert.rejects(clientFor(server).applyCommand({ commandName: 'ban-permanent', playerId: PLAYER_ID, reason: 'Test uncertainty' }), /did not confirm whether the write was accepted.*Do not retry.*\/ban-status/);
+    assert.equal(server.writes().length, 1);
+});
 
-    await assert.rejects(
-        client.applyCommand({
-            commandName: 'ban-permanent',
-            playerId: PLAYER_ID,
-            reason: 'Test unknown write outcome'
-        }),
-        /did not confirm whether the write was accepted.*Do not retry.*\/ban-status/
-    );
-    assert.equal(call, 2, 'an uncertain write must not be followed by another write');
+
+test('Default bans cannot replace missing Protected authority', async () => {
+    const server = fakeCloud({ protectedState: {}, defaultState: { oculusId: 'Label', permaBan: true, tempBanUntilV2: '2099-01-01' } });
+    assert.deepEqual(await clientFor(server).readState(PLAYER_ID), { oculusId: 'Label', permaBan: null, tempBanUntilV2: null });
+});
+
+test('all existing mutation commands retain their names and mirror only the intended key', async () => {
+    for (const [commandName, args, key, expected] of [
+        ['ban-until', { date: '2026-09-30' }, 'tempBanUntilV2', '2026-09-30T04:00:00.000Z'],
+        ['ban-extend', { days: 2 }, 'tempBanUntilV2', '2026-08-03T04:00:00.000Z'],
+        ['ban-clear-temporary', {}, 'tempBanUntilV2', ''], ['ban-permanent', {}, 'permaBan', true],
+        ['ban-remove-permanent', {}, 'permaBan', false]
+    ]) {
+        const server = fakeCloud(); const result = await clientFor(server).applyCommand({ commandName, ...args, playerId: PLAYER_ID, reason: 'Owner decision' });
+        assert.equal(result.after[key], expected); assert.equal(server.stores.default[key], expected);
+        assert.ok(server.writes().every(c => JSON.parse(c.options.body).key === key));
+    }
+});
+
+test('a concurrent Protected write is preserved and not mirrored away', async () => {
+    const server = fakeCloud({ conflict: true });
+    await assert.rejects(clientFor(server).applyCommand({ commandName: 'ban-permanent', playerId: PLAYER_ID, reason: 'Review' }), /HTTP 409/);
+    assert.equal(server.stores.protected.permaBan, 'newer concurrent value'); assert.equal(server.writes().length, 1);
+});
+
+test('an existing Protected item without a lock cannot be overwritten', async () => {
+    const server = fakeCloud({ noLocks: true });
+    await assert.rejects(clientFor(server).applyCommand({ commandName: 'ban-permanent', playerId: PLAYER_ID, reason: 'Review' }), /no write lock/);
+    assert.equal(server.writes().length, 0);
+});
+
+test('mirror failure reports the verified Protected result without rollback or retry', async () => {
+    const server = fakeCloud({ failMirror: true });
+    await assert.rejects(clientFor(server).applyCommand({ commandName: 'ban-permanent', playerId: PLAYER_ID, reason: 'Review' }), /Protected moderation was verified.*mirror.*Do not retry/);
+    assert.equal(server.stores.protected.permaBan, true); assert.equal(server.stores.default.permaBan, false);
+    assert.equal(server.writes().length, 2);
+});
+
+test('a newer Protected value prevents publishing a stale compatibility mirror', async () => {
+    const server = fakeCloud({ changeBeforeMirror: true });
+    await assert.rejects(clientFor(server).applyCommand({ commandName: 'ban-permanent', playerId: PLAYER_ID, reason: 'Review' }), /Protected state changed/);
+    assert.equal(server.stores.protected.permaBan, false); assert.equal(server.writes().length, 1);
+});
+
+test('malformed or mistyped Protected reads stop before any mutation', async () => {
+    for (const options of [{ malformed: true }, { protectedState: { permaBan: 'unknown' } }]) {
+        const server = fakeCloud(options);
+        await assert.rejects(clientFor(server).applyCommand({ commandName: 'ban-permanent', playerId: PLAYER_ID, reason: 'Review' }), /unreadable/);
+        assert.equal(server.writes().length, 0); assert.equal(server.calls.length, 1);
+    }
+});
+
+test('a missing reason is rejected before any credential-bearing request', async () => {
+    const server = fakeCloud();
+    await assert.rejects(clientFor(server).applyCommand({ commandName: 'ban-permanent', playerId: PLAYER_ID, reason: '  ' }), /Reason cannot be blank/);
+    assert.equal(server.calls.length, 0);
 });
