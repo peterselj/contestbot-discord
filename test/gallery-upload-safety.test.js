@@ -288,6 +288,63 @@ test('an unreadable response or missing existing write lock never overwrites the
     }
 });
 
+test('read-back verification accepts reordered object keys from Cloud Save', async () => {
+    const reorderKeys = value => {
+        if (Array.isArray(value)) return value.map(reorderKeys);
+        if (value && typeof value === 'object') {
+            return Object.fromEntries(Object.keys(value).sort().map(key => [key, reorderKeys(value[key])]));
+        }
+        return value;
+    };
+    let saved;
+    let writes = 0;
+    const client = new UnityGallerySafetyRegistryClient({
+        environment: 'dev', keyId: 'key', secret: 'secret',
+        fetchImpl: async (url, options = {}) => {
+            if (options.method === 'POST') {
+                writes++;
+                saved = reorderKeys(JSON.parse(options.body).value);
+                return jsonResponse({ writeLock: 'lock' });
+            }
+            return jsonResponse(saved ? registryItem(saved) : { results: [] });
+        }
+    });
+    const result = await client.addReference({
+        digest: FIXTURE_DIGEST, actorId: PETER_ID,
+        sourceChannelId: KNOWN_BAD_INBOX_CHANNEL_ID, sourceMessageId: 'benign'
+    });
+    assert.equal(result.changed, true);
+    assert.equal(writes, 1);
+});
+
+test('read-back verification still rejects changed hashes, audit values, and value types', async () => {
+    for (const corrupt of [
+        registry => { registry.references[0].sha256 = 'a'.repeat(64); },
+        registry => { registry.audit[0].actorId = 'wrong-owner'; },
+        registry => { registry.references[0].active = 'true'; }
+    ]) {
+        let saved;
+        let writes = 0;
+        const client = new UnityGallerySafetyRegistryClient({
+            environment: 'dev', keyId: 'key', secret: 'secret',
+            fetchImpl: async (url, options = {}) => {
+                if (options.method === 'POST') {
+                    writes++;
+                    saved = JSON.parse(options.body).value;
+                    corrupt(saved);
+                    return jsonResponse({ writeLock: 'lock' });
+                }
+                return jsonResponse(saved ? registryItem(saved) : { results: [] });
+            }
+        });
+        await assert.rejects(client.addReference({
+            digest: FIXTURE_DIGEST, actorId: PETER_ID,
+            sourceChannelId: KNOWN_BAD_INBOX_CHANNEL_ID, sourceMessageId: 'benign'
+        }), /accepted.*read-back.*saved registry differs/);
+        assert.equal(writes, 1);
+    }
+});
+
 test('accepted writes with failed verification warn the owner and are not repeated', async () => {
     let reads = 0;
     let writes = 0;

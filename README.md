@@ -44,6 +44,16 @@ Owner-only Doodle Board moderation commands can be used only in `#banfeed`, `#bl
 
 Moderation reads and writes use Protected Player Data through Unity Cloud Save Admin REST. The Default `oculusId` is a lookup label only; Default ban values never become authority. Existing slash names and arguments are unchanged. Writes use existing-item write locks, verify Protected, then conditionally mirror the affected ban key to Default for supported older clients and verify that mirror before reporting success. A conflict or uncertain/partial result asks the operator to inspect `/ban-status` before retrying; the bot never rolls back newer Protected data. The invoking moderator receives a private ephemeral result, and every verified write also creates a durable audit message in private `#banfeed`. ContestBot submits `moderationBanAdjusted` best-effort; an Analytics failure is shown as a warning and does not undo the verified Cloud Save result.
 
+In `#banfeed`, open a timeout post's message menu and choose **Apps → Review ban**. The private review shows the expiry recorded on the post and a copyable Unity ID. Choose **🚫 Extend by 30 days** or **💣 Permanently ban**, then confirm. ContestBot checks live state after confirmation. The extension follows `/ban-extend` and adds 30 days to the later of now and the existing temporary expiry. A review expires after 60 seconds at each step.
+
+Set `DISCORD_BANFEED_WEBHOOK_ID` to Spidey's trusted banfeed webhook ID to enable reviews. Unity Cloud Code sends compact posts and evidence captions directly. Match the short case reference on both posts and reveal **Case details** on the timeout post for the full ID and environment. Earlier post layouts also support review.
+
+### Submission forums
+
+In `#raw-submissions`, `#raw-picasso`, and `#s2j`, use each forum's existing approval emoji and look for ContestBot's ✅ when the public post succeeds. Updated Unity clients send the player name, Oculus ID, and Unity ID code block in the original post alongside the artwork.
+
+**Apps → Review submission** shows the submitting identity and copyable Unity ID to moderation owners. Current submissions come from webhooks embedded in the game client, so verify the player independently before acting on the displayed ID. The permanent-ban button is available only for webhook IDs listed in `DISCORD_VERIFIED_SUBMISSION_WEBHOOK_IDS` (comma-separated). Reserve that setting for server-only webhooks that authenticate the sender and bind the artwork and Unity ID to that account in the bot's `UNITY_ENVIRONMENT`. The existing game-client webhook IDs always receive copy-only review.
+
 ### Gallery upload safety
 
 The exact-image registry uses three private channels with separate responsibilities:

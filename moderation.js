@@ -339,12 +339,15 @@ class UnityModerationClient {
         }
     }
 
-    async applyCommand({ commandName, playerId, date, days, reason }) {
+    async applyCommand({ commandName, playerId, date, days, reason, fromReview = false }) {
         if (typeof playerId !== 'string' || !playerId.trim()) throw new Error('Player ID is required.');
         if (typeof reason !== 'string' || !reason.trim()) throw new Error('Reason cannot be blank.');
         this.onStage('pre-read-start');
         const { state: before, items } = await this.readSnapshot(playerId);
         this.onStage('pre-read-complete');
+        if (fromReview && before.permaBan === true) {
+            throw new Error('This player already has a permanent ban.');
+        }
         let key;
         let value;
 
