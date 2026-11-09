@@ -8,6 +8,13 @@ const {
     GatewayIntentBits,
     Partials,
     SlashCommandBuilder,
+    ContextMenuCommandBuilder,
+    ApplicationCommandType,
+    ActionRowBuilder,
+    ButtonBuilder,
+    ButtonStyle,
+    WebhookClient,
+    escapeMarkdown,
     REST,
     Routes,
     AttachmentBuilder,
@@ -61,6 +68,8 @@ const {
     DOODLE_BOARD_DEVS_GUILD_ID
 } = require('./guilds');
 const { DedupeController } = require('./dedupe-controller');
+const { crossPostContent: formatCrossPostContent } = require('./crosspost-content');
+const { REVIEW_BAN, discordExpiry, formatBanfeedMessage, resolveBanfeedCase } = require('./banfeed');
 
 // Validate required environment variables
 if (!process.env.DISCORD_TOKEN) {
@@ -96,6 +105,17 @@ const client = new Client({
     ],
     partials: [Partials.Message, Partials.Channel, Partials.Reaction],
 });
+
+let banfeedWebhook;
+if (process.env.DISCORD_BANFEED_WEBHOOK_URL) {
+    try {
+        banfeedWebhook = new WebhookClient({ url: process.env.DISCORD_BANFEED_WEBHOOK_URL.trim() });
+    } catch {
+        console.error('DISCORD_BANFEED_WEBHOOK_URL is invalid. Banfeed layout edits are disabled.');
+    }
+}
+const banfeedWebhookId = banfeedWebhook?.id ?? process.env.DISCORD_BANFEED_WEBHOOK_ID?.trim();
+const activeBanWrites = new Set();
 
 // Configuration management
 const CONFIG_FILE = './config.json';
@@ -242,6 +262,116 @@ async function sendDurableModerationAudit(content, logStage = () => {}) {
     );
     logStage('durable-audit-complete');
     return auditMessage;
+}
+
+async function applyModerationWrite(moderationClient, options) {
+    if (activeBanWrites.has(options.playerId)) {
+        throw new Error('A moderation write is already in progress for this player. Check /ban-status before trying again.');
+    }
+    activeBanWrites.add(options.playerId);
+    try {
+        return await moderationClient.applyCommand(options);
+    } finally {
+        activeBanWrites.delete(options.playerId);
+    }
+}
+
+async function handleBanfeedReview(interaction) {
+    const options = { allowedMentions: { parse: [] } };
+    const isAuthorized = action => action.channelId === MODERATION_CHANNEL_ID && authorizeModerationCommand({
+        userId: action.user.id,
+        roleIds: action.member?.roles,
+        guildId: action.guildId,
+        channelId: action.channelId
+    }).allowed;
+    if (!isAuthorized(interaction)) {
+        await interaction.reply({ ...options, flags: MessageFlags.Ephemeral,
+            content: 'Review ban requires owner authorization in #banfeed.' });
+        return;
+    }
+
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    try {
+        const incident = await resolveBanfeedCase(interaction.targetMessage, banfeedWebhookId, client.user.id);
+        if (!incident) throw new Error('Select a timeout post from the configured banfeed webhook.');
+        const { playerId, caseId, environment, name } = incident;
+        if (environment !== process.env.UNITY_ENVIRONMENT) {
+            throw new Error('This case is from a different Unity environment.');
+        }
+        const moderationClient = new UnityModerationClient({
+            environment,
+            keyId: process.env.UGS_CLI_SERVICE_KEY_ID,
+            secret: process.env.UGS_CLI_SERVICE_SECRET_KEY
+        });
+        const state = await moderationClient.readState(playerId);
+        const summary = `**${escapeMarkdown(name || 'Player')}**\nUnity ID\n\`\`\`\n${playerId}\n\`\`\`\n` +
+            `Current temporary expiry: ${discordExpiry(state.tempBanUntilV2)}\n` +
+            `Permanent ban: ${state.permaBan === true ? 'Yes' : 'No'}`;
+        const actions = {
+            extend: { commandName: 'ban-extend', label: 'Extend by 30 days', emoji: '🚫', style: ButtonStyle.Secondary },
+            permanent: { commandName: 'ban-permanent', label: 'Permanently ban', emoji: '💣', style: ButtonStyle.Danger }
+        };
+        if (state.permaBan === true) {
+            await interaction.editReply({ ...options, content: summary });
+            return;
+        }
+
+        const row = new ActionRowBuilder().addComponents(Object.entries(actions).map(([id, action]) =>
+            new ButtonBuilder().setCustomId(id).setLabel(action.label).setEmoji(action.emoji).setStyle(action.style)
+                .setDisabled(id === 'extend' && !Number.isFinite(Date.parse(state.tempBanUntilV2)))
+        ));
+        async function prompt(content, buttons) {
+            const message = await interaction.editReply({ ...options, content, components: [buttons] });
+            const choice = await message.awaitMessageComponent({
+                filter: click => click.user.id === interaction.user.id && click.isButton(),
+                time: 60000
+            }).catch(error => {
+                if (error.code !== 'InteractionCollectorError') throw error;
+                return null;
+            });
+            if (choice) await choice.deferUpdate();
+            return choice;
+        }
+
+        const selection = await prompt(summary, row);
+        const action = selection && Object.hasOwn(actions, selection.customId) && actions[selection.customId];
+        if (!action) {
+            await interaction.editReply({ ...options, content: summary, components: [] });
+            return;
+        }
+        const confirmRow = new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId('confirm').setLabel('Confirm').setStyle(action.style),
+            new ButtonBuilder().setCustomId('cancel').setLabel('Cancel').setStyle(ButtonStyle.Secondary)
+        );
+        const confirmation = await prompt(`${summary}\n\n**${action.label}?**`, confirmRow);
+        if (confirmation?.customId !== 'confirm' || !isAuthorized(confirmation)) {
+            await interaction.editReply({ ...options, content: summary, components: [] });
+            return;
+        }
+
+        await interaction.editReply({ ...options, content: 'Applying ban adjustment…', components: [] });
+        const { commandName } = action;
+        const reason = `Banfeed ${action.label.toLowerCase()} from case ${caseId}`;
+        const result = await applyModerationWrite(moderationClient, {
+            commandName, playerId, days: 30, reason, expectedState: state
+        });
+        const change = commandName === 'ban-extend'
+            ? `${discordExpiry(result.previousValue)} → ${discordExpiry(result.value)}`
+            : 'Permanent ban applied.';
+        const audit = formatModerationAudit({
+            interactionId: confirmation.id, actorId: interaction.user.id,
+            commandName, playerId, result, reason, environment
+        });
+        let warning = result.analyticsWarning ? '\n⚠️ Analytics audit failed.' : '';
+        try {
+            await sendDurableModerationAudit(`${audit}\n${interaction.targetMessage.url}`);
+        } catch {
+            warning += '\n⚠️ The Discord audit could not be posted.';
+        }
+        await interaction.editReply({ ...options, content: `✅ Verified. ${change}${warning}`, components: [] });
+    } catch (error) {
+        await interaction.editReply({ ...options, content: `❌ ${error.message}`, components: [] });
+    }
 }
 
 async function findAlertConfigChannel(guild) {
@@ -631,6 +761,7 @@ const doodleBoardCommands = [
                 .setRequired(false)),
     ...gallerySafetyCommands,
     ...moderationCommands,
+    new ContextMenuCommandBuilder().setName(REVIEW_BAN).setType(ApplicationCommandType.Message),
 ];
 
 const doodleBoardDevsCommands = [
@@ -914,6 +1045,13 @@ server.listen(PORT, () => {
 });
 
 client.on('messageCreate', async message => {
+    if (banfeedWebhook && message.channelId === MODERATION_CHANNEL_ID) {
+        // Discord webhook errors can contain the token in the request URL.
+        await formatBanfeedMessage(message, banfeedWebhook).catch(() => {
+            console.error(`Could not format banfeed message ${message.id}. Check webhook and thread permissions.`);
+        });
+        return;
+    }
     await dedupeController.handleMessage(message).catch(error => {
         console.error('Unexpected dedupe message handler failure:', error);
     });
@@ -1072,7 +1210,7 @@ client.on('messageReactionAdd', async (reaction, user) => {
 
         // Cross-post content: re-uploaded image + original submitter attribution
         const attribution = dedupeController.attribution(message);
-        const crossPostContent = `Submitted by <@${attribution.userId}>`;
+        const crossPostContent = formatCrossPostContent(message, attribution);
 
         await withRetries(async () => {
             if (targetChannel.type === ChannelType.GuildForum) {
@@ -1131,6 +1269,12 @@ client.on('messageReactionAdd', async (reaction, user) => {
 
 // Slash command handler
 client.on('interactionCreate', async interaction => {
+    if (interaction.isMessageContextMenuCommand() && interaction.commandName === REVIEW_BAN) {
+        await handleBanfeedReview(interaction).catch(() => {
+            console.error(`Could not deliver banfeed review interaction ${interaction.id}.`);
+        });
+        return;
+    }
     if (!interaction.isChatInputCommand()) return;
 
     const { commandName, user } = interaction;
@@ -1300,7 +1444,7 @@ client.on('interactionCreate', async interaction => {
 
             const reason = interaction.options.getString('reason', true).trim();
             if (!reason) throw new Error('Reason cannot be blank.');
-            const result = await moderationClient.applyCommand({
+            const result = await applyModerationWrite(moderationClient, {
                 commandName,
                 playerId,
                 date: interaction.options.getString('date'),

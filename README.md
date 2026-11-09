@@ -17,6 +17,7 @@ A Discord bot that cross-posts approved content from source channels to target c
 - 🎛️ **Admin Commands**: Easy target switching per route via Discord commands
 - 🔒 **Security**: Protects private submission content from unauthorized access
 - 📱 **Image Re-Uploads**: Cross-posts own a fresh copy of each approved image
+- 👤 **Player Attribution**: Automated submissions include an explicitly labelled player name in the caption for both forum and text targets. When no labelled name is available, the original forum title is included for context. Attribution survives quarantine and restoration; captions do not ping users.
 - 🧹 **Exact Image Deduplication**: Moves repeated decoded-pixel matches to the private `#dupes` forum while preserving player attribution
 
 ## Commands
@@ -42,6 +43,10 @@ Owner-only Doodle Board moderation commands can be used only in `#banfeed`, `#bl
 - `/ban-remove-permanent player-id:<id> reason:<text>` - Remove only the permanent ban
 
 Moderation writes are made through Unity Cloud Save Admin REST and read back before ContestBot reports success. The invoking moderator receives a private ephemeral result, and every verified write also creates a durable audit message in private `#banfeed`. ContestBot submits `moderationBanAdjusted` best-effort; an Analytics failure is shown as a warning and does not undo the verified Cloud Save result.
+
+In `#banfeed`, open a timeout post's message menu and choose **Apps → Review ban**. The private review shows the current ban and a copyable Unity ID. Choose **🚫 Extend by 30 days** or **💣 Permanently ban**, then confirm. The extension follows `/ban-extend` and adds 30 days to the later of now and the existing temporary expiry. A review expires after 60 seconds at each step and must be reopened if the ban changes before confirmation.
+
+Set `DISCORD_BANFEED_WEBHOOK_ID` to Spidey's trusted banfeed webhook ID to enable reviews on existing posts. To also compact new posts, set `DISCORD_BANFEED_WEBHOOK_URL` as a private service secret using the same webhook URL that Unity uses. ContestBot needs **Create Public Threads**, **Send Messages in Threads**, **Embed Links**, and **Read Message History** in private `#banfeed`. The compact post links to its case details thread and the evidence image stays in the feed. The thread inherits visibility from `#banfeed`.
 
 ### Gallery upload safety
 
