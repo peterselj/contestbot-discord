@@ -80,10 +80,10 @@ test('evidence edit removes the caption while retaining the existing attachment'
 
 test('confirming a stale review stops before a Cloud Save write', async () => {
     const client = new UnityModerationClient({ environment: 'dev', keyId: 'key', secret: 'secret' });
-    client.readState = async () => ({ tempBanUntilV2: '2026-12-12T00:00:00Z', permaBan: false });
+    client.readSnapshot = async () => ({ state: { tempBanUntilV2: '2026-12-12T00:00:00Z', permaBan: false } });
     client.writeKey = async () => assert.fail('stale review reached Cloud Save');
     await assert.rejects(client.applyCommand({
-        commandName: 'ban-extend', playerId: 'unityID1', days: 30,
+        commandName: 'ban-extend', playerId: 'unityID1', days: 30, reason: 'Test review',
         expectedState: { tempBanUntilV2: '2026-11-12T00:00:00Z', permaBan: false }
     }), /ban changed/);
 });

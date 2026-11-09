@@ -17,7 +17,7 @@ A Discord bot that cross-posts approved content from source channels to target c
 - 🎛️ **Admin Commands**: Easy target switching per route via Discord commands
 - 🔒 **Security**: Protects private submission content from unauthorized access
 - 📱 **Image Re-Uploads**: Cross-posts own a fresh copy of each approved image
-- 👤 **Player Attribution**: Automated submissions include an explicitly labelled player name in the caption for both forum and text targets. When no labelled name is available, the original forum title is included for context. Attribution survives quarantine and restoration; captions do not ping users.
+- 👤 **Player Attribution**: Automated submissions include the player name and Oculus ID, for example: Submitted by **@S2JBot** on behalf of **Daisy Malcom** (Brayleze145). Both forum and text targets use this caption. Missing account IDs are omitted; when no labelled name is available, the original forum title is included for context. Attribution survives quarantine and restoration; captions do not ping users.
 - 🧹 **Exact Image Deduplication**: Moves repeated decoded-pixel matches to the private `#dupes` forum while preserving player attribution
 
 ## Commands
@@ -42,7 +42,7 @@ Owner-only Doodle Board moderation commands can be used only in `#banfeed`, `#bl
 - `/ban-permanent player-id:<id> reason:<text>` - Set the permanent ban
 - `/ban-remove-permanent player-id:<id> reason:<text>` - Remove only the permanent ban
 
-Moderation writes are made through Unity Cloud Save Admin REST and read back before ContestBot reports success. The invoking moderator receives a private ephemeral result, and every verified write also creates a durable audit message in private `#banfeed`. ContestBot submits `moderationBanAdjusted` best-effort; an Analytics failure is shown as a warning and does not undo the verified Cloud Save result.
+Moderation reads and writes use Protected Player Data through Unity Cloud Save Admin REST. The Default `oculusId` is a lookup label only; Default ban values never become authority. Existing slash names and arguments are unchanged. Writes use existing-item write locks, verify Protected, then conditionally mirror the affected ban key to Default for supported older clients and verify that mirror before reporting success. A conflict or uncertain/partial result asks the operator to inspect `/ban-status` before retrying; the bot never rolls back newer Protected data. The invoking moderator receives a private ephemeral result, and every verified write also creates a durable audit message in private `#banfeed`. ContestBot submits `moderationBanAdjusted` best-effort; an Analytics failure is shown as a warning and does not undo the verified Cloud Save result.
 
 In `#banfeed`, open a timeout post's message menu and choose **Apps → Review ban**. The private review shows the current ban and a copyable Unity ID. Choose **🚫 Extend by 30 days** or **💣 Permanently ban**, then confirm. The extension follows `/ban-extend` and adds 30 days to the later of now and the existing temporary expiry. A review expires after 60 seconds at each step and must be reopened if the ban changes before confirmation.
 

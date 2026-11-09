@@ -19,11 +19,44 @@ function s2jMessage(overrides = {}) {
     };
 }
 
-test('S2J embed description attributes the User rather than the Oculus or Unity ID', () => {
+test('S2J caption includes User and Oculus ID without exposing the Unity ID', () => {
     const message = s2jMessage();
     assert.equal(submissionPlayerName(message), 'leo444');
     assert.equal(crossPostContent(message, { userId: 's2jbot' }),
-        'Submitted by <@s2jbot> on behalf of **leo444**');
+        'Submitted by **<@s2jbot>** on behalf of **leo444** (ONYX844354)');
+});
+
+test('requested display format bolds the bot and display name, followed by the Oculus ID', () => {
+    const message = s2jMessage({ embeds: [{
+        description: 'User: Daisy Malcom\nOculus ID: Brayleze145\nUnity: private-player-id'
+    }] });
+    assert.equal(crossPostContent(message, { userId: 's2jbot' }),
+        'Submitted by **<@s2jbot>** on behalf of **Daisy Malcom** (Brayleze145)');
+});
+
+test('separate embed fields keep both identities and escape account formatting', () => {
+    const message = s2jMessage({ embeds: [{ fields: [
+        { name: 'Oculus ID', value: '@everyone_[link](https://example.com)' },
+        { name: 'User', value: 'Daisy Malcom' }
+    ] }] });
+    const caption = crossPostContent(message, { userId: 's2jbot' });
+    assert.ok(caption.includes('**Daisy Malcom** ('));
+    assert.ok(!caption.includes('@everyone'));
+    assert.ok(caption.includes('\\_'));
+    assert.ok(caption.includes('\\['));
+});
+
+test('missing User or Oculus ID produces a complete caption without empty parentheses', () => {
+    for (const description of ['User: Daisy Malcom', 'Oculus ID: Daisy Malcom']) {
+        assert.equal(crossPostContent(s2jMessage({ embeds: [{ description }] }), { userId: 's2jbot' }),
+            'Submitted by **<@s2jbot>** on behalf of **Daisy Malcom**');
+    }
+});
+
+test('older metadata with only a player name does not invent an Oculus ID', () => {
+    assert.equal(crossPostContent(s2jMessage(), {
+        userId: 's2jbot', metadata: { playerName: 'Daisy Malcom', submitterIsBot: true }
+    }), 'Submitted by **<@s2jbot>** on behalf of **Daisy Malcom**');
 });
 
 test('labelled fields and markdown text are supported, with User preferred across sources', () => {
@@ -39,9 +72,9 @@ test('labelled fields and markdown text are supported, with User preferred acros
 test('missing names retain source title context, never the private submission body', () => {
     const message = s2jMessage({ embeds: [], content: 'Unity: private-player-id\nSubmitted: 11-02-2026' });
     assert.equal(crossPostContent(message, { userId: 's2jbot' }),
-        'Submitted by <@s2jbot>\nOriginal post: **ONYX844354**');
+        'Submitted by **<@s2jbot>**\nOriginal post: **ONYX844354**');
     message.channel = { name: 's2j', isThread: () => false };
-    assert.equal(crossPostContent(message, { userId: 's2jbot' }), 'Submitted by <@s2jbot>');
+    assert.equal(crossPostContent(message, { userId: 's2jbot' }), 'Submitted by **<@s2jbot>**');
 });
 
 test('direct human submissions retain the Discord submitter caption', () => {
@@ -65,6 +98,7 @@ test('quarantine metadata keeps the extracted player and original bot attributio
         sourceThreadId: 'source-thread', sourceTitle: 'ONYX844354'
     }, 'fingerprint');
     assert.equal(metadata.playerName, 'leo444');
+    assert.equal(metadata.oculusId, 'ONYX844354');
     assert.equal(metadata.submitterIsBot, true);
     const restored = s2jMessage({
         author: { id: 'contestbot', bot: true },
@@ -72,12 +106,12 @@ test('quarantine metadata keeps the extracted player and original bot attributio
         embeds: [{ footer: { text: encodeDedupeMetadata(metadata) } }]
     });
     assert.equal(crossPostContent(restored, submissionAttribution(restored, 'contestbot', 'dupes')),
-        'Submitted by <@s2jbot> on behalf of **leo444**');
+        'Submitted by **<@s2jbot>** on behalf of **leo444** (ONYX844354)');
 });
 
 test('older quarantine metadata uses the stored source title rather than the quarantine title', () => {
     const message = s2jMessage();
     assert.equal(crossPostContent(message, {
         userId: 's2jbot', metadata: { sourceThreadId: 'original-thread', sourceTitle: 'C00lkidd3885' }
-    }), 'Submitted by <@s2jbot>\nOriginal post: **C00lkidd3885**');
+    }), 'Submitted by **<@s2jbot>**\nOriginal post: **C00lkidd3885**');
 });

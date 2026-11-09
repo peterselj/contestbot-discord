@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { submissionPlayerName } = require('./crosspost-content');
+const { submissionIdentity } = require('./crosspost-content');
 const {
     AttachmentBuilder,
     ChannelType,
@@ -138,6 +138,7 @@ class DedupeController {
     }
 
     createMetadata(message, source, fingerprint, state = 'quarantined') {
+        const identity = submissionIdentity(message);
         return {
             version: 1,
             state,
@@ -151,7 +152,8 @@ class DedupeController {
             submitterUserId: message.author.id,
             submitterLabel: message.author.toString(),
             submitterIsBot: Boolean(message.author.bot || message.webhookId),
-            playerName: submissionPlayerName(message),
+            playerName: identity.playerName,
+            oculusId: identity.oculusId,
             submittedAt: message.createdAt?.toISOString?.() ?? new Date().toISOString(),
             fingerprint
         };
