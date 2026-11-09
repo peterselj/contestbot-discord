@@ -339,15 +339,14 @@ class UnityModerationClient {
         }
     }
 
-    async applyCommand({ commandName, playerId, date, days, reason, expectedState }) {
+    async applyCommand({ commandName, playerId, date, days, reason, fromReview = false }) {
         if (typeof playerId !== 'string' || !playerId.trim()) throw new Error('Player ID is required.');
         if (typeof reason !== 'string' || !reason.trim()) throw new Error('Reason cannot be blank.');
         this.onStage('pre-read-start');
         const { state: before, items } = await this.readSnapshot(playerId);
         this.onStage('pre-read-complete');
-        if (expectedState && (before.tempBanUntilV2 !== expectedState.tempBanUntilV2 ||
-            before.permaBan !== expectedState.permaBan)) {
-            throw new Error('The ban changed after you opened this review. Reopen the review and try again.');
+        if (fromReview && before.permaBan === true) {
+            throw new Error('This player already has a permanent ban.');
         }
         let key;
         let value;
@@ -358,9 +357,6 @@ class UnityModerationClient {
                 value = getNewYorkMidnightUtc(date);
                 break;
             case 'ban-extend': {
-                if (expectedState && before.permaBan === true) {
-                    throw new Error('This player already has a permanent ban.');
-                }
                 if (!Number.isInteger(days) || days <= 0) throw new Error('Days must be a positive integer.');
                 const currentExpiry = parseExpiry(before.tempBanUntilV2);
                 if (!currentExpiry) {

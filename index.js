@@ -13,7 +13,6 @@ const {
     ActionRowBuilder,
     ButtonBuilder,
     ButtonStyle,
-    WebhookClient,
     escapeMarkdown,
     REST,
     Routes,
@@ -69,10 +68,9 @@ const {
 } = require('./guilds');
 const { DedupeController } = require('./dedupe-controller');
 const { crossPostContent: formatCrossPostContent } = require('./crosspost-content');
-const { REVIEW_BAN, discordExpiry, formatBanfeedMessage, resolveBanfeedCase } = require('./banfeed');
+const { REVIEW_BAN, discordExpiry, resolveBanfeedCase } = require('./banfeed');
 const {
-    REVIEW_SUBMISSION, submissionForum, readSubmission, formatSubmission, markSubmissionForwarded,
-    formatSubmissionIdentity
+    REVIEW_SUBMISSION, submissionForum, readSubmission, formatSubmissionIdentity
 } = require('./submission-review');
 
 // Validate required environment variables
@@ -110,29 +108,8 @@ const client = new Client({
     partials: [Partials.Message, Partials.Channel, Partials.Reaction],
 });
 
-let banfeedWebhook;
-if (process.env.DISCORD_BANFEED_WEBHOOK_URL) {
-    try {
-        banfeedWebhook = new WebhookClient({ url: process.env.DISCORD_BANFEED_WEBHOOK_URL.trim() });
-    } catch {
-        console.error('DISCORD_BANFEED_WEBHOOK_URL is invalid. Banfeed layout edits are disabled.');
-    }
-}
-const banfeedWebhookId = banfeedWebhook?.id ?? process.env.DISCORD_BANFEED_WEBHOOK_ID?.trim();
-const submissionWebhooks = new Map();
-for (const [forum, variable] of [
-    ['raw-submissions', 'DISCORD_RAW_SUBMISSIONS_WEBHOOK_URL'],
-    ['raw-picasso', 'DISCORD_RAW_PICASSO_WEBHOOK_URL'],
-    ['s2j', 'DISCORD_S2J_WEBHOOK_URL']
-]) {
-    const url = process.env[variable]?.trim();
-    if (!url) continue;
-    try {
-        submissionWebhooks.set(forum, new WebhookClient({ url }));
-    } catch {
-        console.error(`${variable} is invalid. Submission layout edits are disabled for #${forum}.`);
-    }
-}
+const banfeedWebhookId = process.env.DISCORD_BANFEED_WEBHOOK_ID?.trim() ||
+    /^https:\/\/discord\.com\/api\/(?:v\d+\/)?webhooks\/(\d+)\//.exec(process.env.DISCORD_BANFEED_WEBHOOK_URL?.trim() || '')?.[1];
 const verifiedSubmissionWebhookIds = new Set(
     (process.env.DISCORD_VERIFIED_SUBMISSION_WEBHOOK_IDS || '').split(',').map(id => id.trim()).filter(Boolean)
 );
@@ -324,7 +301,6 @@ async function handleModerationReview(interaction) {
         const forum = submissionForum(interaction.channel);
         const target = reviewingSubmission
             ? readSubmission(interaction.targetMessage, {
-                webhookId: submissionWebhooks.get(forum?.name)?.id,
                 verifiedWebhookIds: verifiedSubmissionWebhookIds
             })
             : await resolveBanfeedCase(interaction.targetMessage, banfeedWebhookId, client.user.id);
@@ -348,24 +324,17 @@ async function handleModerationReview(interaction) {
             keyId: process.env.UGS_CLI_SERVICE_KEY_ID,
             secret: process.env.UGS_CLI_SERVICE_SECRET_KEY
         });
-        const state = await moderationClient.readState(playerId);
         const summary = `${playerSummary}\n` +
-            `Current temporary expiry: ${discordExpiry(state.tempBanUntilV2)}\n` +
-            `Permanent ban: ${state.permaBan === true ? 'Yes' : 'No'}`;
+            (reviewingSubmission ? '' : `Expiry when posted: ${discordExpiry(target.postedExpiry)}\n`) +
+            'Live ban status is checked on confirmation.';
         const actions = {
             ...(!reviewingSubmission && {
                 extend: { commandName: 'ban-extend', label: 'Extend by 30 days', emoji: '🚫', style: ButtonStyle.Secondary }
             }),
             permanent: { commandName: 'ban-permanent', label: 'Permanently ban', emoji: '💣', style: ButtonStyle.Danger }
         };
-        if (state.permaBan === true) {
-            await interaction.editReply({ ...options, content: summary });
-            return;
-        }
-
         const row = new ActionRowBuilder().addComponents(Object.entries(actions).map(([id, action]) =>
             new ButtonBuilder().setCustomId(id).setLabel(action.label).setEmoji(action.emoji).setStyle(action.style)
-                .setDisabled(id === 'extend' && !Number.isFinite(Date.parse(state.tempBanUntilV2)))
         ));
         async function prompt(content, buttons) {
             const message = await interaction.editReply({ ...options, content, components: [buttons] });
@@ -402,7 +371,7 @@ async function handleModerationReview(interaction) {
             ? `Submission moderation in #${forum.name}, message ${interaction.targetMessage.id}`
             : `Banfeed ${action.label.toLowerCase()} from case ${caseId}`;
         const result = await applyModerationWrite(moderationClient, {
-            commandName, playerId, days: 30, reason, expectedState: state
+            commandName, playerId, days: 30, reason, fromReview: true
         });
         const change = commandName === 'ban-extend'
             ? `${discordExpiry(result.previousValue)} → ${discordExpiry(result.value)}`
@@ -1095,25 +1064,9 @@ server.listen(PORT, () => {
 });
 
 client.on('messageCreate', async message => {
-    if (banfeedWebhook && message.channelId === MODERATION_CHANNEL_ID) {
-        // Discord webhook errors can contain the token in the request URL.
-        await formatBanfeedMessage(message, banfeedWebhook).catch(() => {
-            console.error(`Could not format banfeed message ${message.id}. Check webhook and thread permissions.`);
-        });
-        return;
-    }
     await dedupeController.handleMessage(message).catch(error => {
         console.error('Unexpected dedupe message handler failure:', error);
     });
-    const submissionWebhook = submissionWebhooks.get(submissionForum(message.channel)?.name);
-    if (submissionWebhook) {
-        await formatSubmission(message, submissionWebhook).catch(error => {
-            // A submission may have been removed by dedupe before the layout edit.
-            if (error.code !== 10008 && error.code !== 10003) {
-                console.error(`Could not format submission ${message.id}. Check its webhook configuration.`);
-            }
-        });
-    }
 
     if (
         message.guild?.id !== DOODLE_BOARD_DEVS_GUILD_ID ||
@@ -1298,9 +1251,6 @@ client.on('messageReactionAdd', async (reaction, user) => {
 
         successfulCrossPosts.add(dedupeKey);
 
-        await markSubmissionForwarded(message).catch(() => {
-            console.error(`Cross-post succeeded, but the Forwarded tag could not be added for ${message.id}.`);
-        });
         // React to original message to confirm cross-posting
         await message.react('✅').catch(() => {
             console.error(`Cross-post succeeded, but the confirmation reaction could not be added for ${message.id}.`);
