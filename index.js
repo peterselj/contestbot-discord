@@ -70,6 +70,10 @@ const {
 const { DedupeController } = require('./dedupe-controller');
 const { crossPostContent: formatCrossPostContent } = require('./crosspost-content');
 const { REVIEW_BAN, discordExpiry, formatBanfeedMessage, resolveBanfeedCase } = require('./banfeed');
+const {
+    REVIEW_SUBMISSION, submissionForum, readSubmission, formatSubmission, markSubmissionForwarded,
+    formatSubmissionIdentity
+} = require('./submission-review');
 
 // Validate required environment variables
 if (!process.env.DISCORD_TOKEN) {
@@ -115,6 +119,23 @@ if (process.env.DISCORD_BANFEED_WEBHOOK_URL) {
     }
 }
 const banfeedWebhookId = banfeedWebhook?.id ?? process.env.DISCORD_BANFEED_WEBHOOK_ID?.trim();
+const submissionWebhooks = new Map();
+for (const [forum, variable] of [
+    ['raw-submissions', 'DISCORD_RAW_SUBMISSIONS_WEBHOOK_URL'],
+    ['raw-picasso', 'DISCORD_RAW_PICASSO_WEBHOOK_URL'],
+    ['s2j', 'DISCORD_S2J_WEBHOOK_URL']
+]) {
+    const url = process.env[variable]?.trim();
+    if (!url) continue;
+    try {
+        submissionWebhooks.set(forum, new WebhookClient({ url }));
+    } catch {
+        console.error(`${variable} is invalid. Submission layout edits are disabled for #${forum}.`);
+    }
+}
+const verifiedSubmissionWebhookIds = new Set(
+    (process.env.DISCORD_VERIFIED_SUBMISSION_WEBHOOK_IDS || '').split(',').map(id => id.trim()).filter(Boolean)
+);
 const activeBanWrites = new Set();
 
 // Configuration management
@@ -276,27 +297,51 @@ async function applyModerationWrite(moderationClient, options) {
     }
 }
 
-async function handleBanfeedReview(interaction) {
+async function handleModerationReview(interaction) {
     const options = { allowedMentions: { parse: [] } };
-    const isAuthorized = action => action.channelId === MODERATION_CHANNEL_ID && authorizeModerationCommand({
-        userId: action.user.id,
-        roleIds: action.member?.roles,
-        guildId: action.guildId,
-        channelId: action.channelId
-    }).allowed;
+    const reviewingSubmission = interaction.commandName === REVIEW_SUBMISSION;
+    const isAuthorized = action => {
+        const forum = reviewingSubmission ? submissionForum(action.channel) : null;
+        if (reviewingSubmission ? !forum : action.channelId !== MODERATION_CHANNEL_ID) return false;
+        return authorizeModerationCommand({
+            userId: action.user.id,
+            roleIds: action.member?.roles,
+            guildId: action.guildId,
+            channelId: forum?.id ?? action.channelId,
+            channelName: forum?.name
+        }).allowed;
+    };
     if (!isAuthorized(interaction)) {
         await interaction.reply({ ...options, flags: MessageFlags.Ephemeral,
-            content: 'Review ban requires owner authorization in #banfeed.' });
+            content: reviewingSubmission
+                ? 'Review submission requires owner authorization in #raw-submissions, #raw-picasso, or #s2j.'
+                : 'Review ban requires owner authorization in #banfeed.' });
         return;
     }
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     try {
-        const incident = await resolveBanfeedCase(interaction.targetMessage, banfeedWebhookId, client.user.id);
-        if (!incident) throw new Error('Select a timeout post from the configured banfeed webhook.');
-        const { playerId, caseId, environment, name } = incident;
+        const forum = submissionForum(interaction.channel);
+        const target = reviewingSubmission
+            ? readSubmission(interaction.targetMessage, {
+                webhookId: submissionWebhooks.get(forum?.name)?.id,
+                verifiedWebhookIds: verifiedSubmissionWebhookIds
+            })
+            : await resolveBanfeedCase(interaction.targetMessage, banfeedWebhookId, client.user.id);
+        if (!target) throw new Error(reviewingSubmission
+            ? 'Select the original image message from a configured submission webhook.'
+            : 'Select a timeout post from the configured banfeed webhook.');
+        const { playerId, caseId, name } = target;
+        const environment = reviewingSubmission ? process.env.UNITY_ENVIRONMENT : target.environment;
         if (environment !== process.env.UNITY_ENVIRONMENT) {
             throw new Error('This case is from a different Unity environment.');
+        }
+        const identity = reviewingSubmission ? formatSubmissionIdentity(target) : `**${escapeMarkdown(name || 'Player')}**`;
+        const playerSummary = `${identity}\nUnity ID\n\`\`\`\n${playerId}\n\`\`\``;
+        if (reviewingSubmission && !target.verified) {
+            await interaction.editReply({ ...options, content: `${playerSummary}\n` +
+                'The game client supplied this identity. Verify the player independently before using /ban-permanent.' });
+            return;
         }
         const moderationClient = new UnityModerationClient({
             environment,
@@ -304,11 +349,13 @@ async function handleBanfeedReview(interaction) {
             secret: process.env.UGS_CLI_SERVICE_SECRET_KEY
         });
         const state = await moderationClient.readState(playerId);
-        const summary = `**${escapeMarkdown(name || 'Player')}**\nUnity ID\n\`\`\`\n${playerId}\n\`\`\`\n` +
+        const summary = `${playerSummary}\n` +
             `Current temporary expiry: ${discordExpiry(state.tempBanUntilV2)}\n` +
             `Permanent ban: ${state.permaBan === true ? 'Yes' : 'No'}`;
         const actions = {
-            extend: { commandName: 'ban-extend', label: 'Extend by 30 days', emoji: '🚫', style: ButtonStyle.Secondary },
+            ...(!reviewingSubmission && {
+                extend: { commandName: 'ban-extend', label: 'Extend by 30 days', emoji: '🚫', style: ButtonStyle.Secondary }
+            }),
             permanent: { commandName: 'ban-permanent', label: 'Permanently ban', emoji: '💣', style: ButtonStyle.Danger }
         };
         if (state.permaBan === true) {
@@ -351,7 +398,9 @@ async function handleBanfeedReview(interaction) {
 
         await interaction.editReply({ ...options, content: 'Applying ban adjustment…', components: [] });
         const { commandName } = action;
-        const reason = `Banfeed ${action.label.toLowerCase()} from case ${caseId}`;
+        const reason = reviewingSubmission
+            ? `Submission moderation in #${forum.name}, message ${interaction.targetMessage.id}`
+            : `Banfeed ${action.label.toLowerCase()} from case ${caseId}`;
         const result = await applyModerationWrite(moderationClient, {
             commandName, playerId, days: 30, reason, expectedState: state
         });
@@ -762,6 +811,7 @@ const doodleBoardCommands = [
     ...gallerySafetyCommands,
     ...moderationCommands,
     new ContextMenuCommandBuilder().setName(REVIEW_BAN).setType(ApplicationCommandType.Message),
+    new ContextMenuCommandBuilder().setName(REVIEW_SUBMISSION).setType(ApplicationCommandType.Message),
 ];
 
 const doodleBoardDevsCommands = [
@@ -1055,6 +1105,15 @@ client.on('messageCreate', async message => {
     await dedupeController.handleMessage(message).catch(error => {
         console.error('Unexpected dedupe message handler failure:', error);
     });
+    const submissionWebhook = submissionWebhooks.get(submissionForum(message.channel)?.name);
+    if (submissionWebhook) {
+        await formatSubmission(message, submissionWebhook).catch(error => {
+            // A submission may have been removed by dedupe before the layout edit.
+            if (error.code !== 10008 && error.code !== 10003) {
+                console.error(`Could not format submission ${message.id}. Check its webhook configuration.`);
+            }
+        });
+    }
 
     if (
         message.guild?.id !== DOODLE_BOARD_DEVS_GUILD_ID ||
@@ -1239,8 +1298,13 @@ client.on('messageReactionAdd', async (reaction, user) => {
 
         successfulCrossPosts.add(dedupeKey);
 
+        await markSubmissionForwarded(message).catch(() => {
+            console.error(`Cross-post succeeded, but the Forwarded tag could not be added for ${message.id}.`);
+        });
         // React to original message to confirm cross-posting
-        await message.react('✅');
+        await message.react('✅').catch(() => {
+            console.error(`Cross-post succeeded, but the confirmation reaction could not be added for ${message.id}.`);
+        });
 
     } catch (error) {
         console.error('❌ Failed to cross-post message:', {
@@ -1269,9 +1333,9 @@ client.on('messageReactionAdd', async (reaction, user) => {
 
 // Slash command handler
 client.on('interactionCreate', async interaction => {
-    if (interaction.isMessageContextMenuCommand() && interaction.commandName === REVIEW_BAN) {
-        await handleBanfeedReview(interaction).catch(() => {
-            console.error(`Could not deliver banfeed review interaction ${interaction.id}.`);
+    if (interaction.isMessageContextMenuCommand() && [REVIEW_BAN, REVIEW_SUBMISSION].includes(interaction.commandName)) {
+        await handleModerationReview(interaction).catch(() => {
+            console.error(`Could not deliver moderation review interaction ${interaction.id}.`);
         });
         return;
     }

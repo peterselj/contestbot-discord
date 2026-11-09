@@ -48,6 +48,14 @@ In `#banfeed`, open a timeout post's message menu and choose **Apps → Review b
 
 Set `DISCORD_BANFEED_WEBHOOK_ID` to Spidey's trusted banfeed webhook ID to enable reviews on existing posts. To also compact new posts, set `DISCORD_BANFEED_WEBHOOK_URL` as a private service secret using the same webhook URL that Unity uses. ContestBot needs **Create Public Threads**, **Send Messages in Threads**, **Embed Links**, and **Read Message History** in private `#banfeed`. The compact post links to its case details thread and the evidence image stays in the feed. The thread inherits visibility from `#banfeed`.
 
+### Submission forums
+
+Keep each forum's existing approval emoji. To show successful approvals in Gallery View, add a **Forwarded** tag to `#raw-submissions`, `#raw-picasso`, and `#s2j`. Give ContestBot **Manage Threads** there. The tag is added after the public post succeeds and preserves the other tags on the submission.
+
+To format new starter messages with the player name, Oculus ID, and a Unity ID code block, set `DISCORD_RAW_SUBMISSIONS_WEBHOOK_URL`, `DISCORD_RAW_PICASSO_WEBHOOK_URL`, and `DISCORD_S2J_WEBHOOK_URL` as private Render environment variables. Use each forum's current submission webhook URL. The original artwork attachment stays on the message.
+
+**Apps → Review submission** shows the submitting identity and copyable Unity ID to moderation owners. Current submissions come from webhooks embedded in the game client, so verify the player independently before acting on the displayed ID. The permanent-ban button is available only for webhook IDs listed in `DISCORD_VERIFIED_SUBMISSION_WEBHOOK_IDS` (comma-separated). Reserve that setting for server-only webhooks that authenticate the sender and bind the artwork and Unity ID to that account in the bot's `UNITY_ENVIRONMENT`. The existing game-client webhook IDs always receive copy-only review.
+
 ### Gallery upload safety
 
 The exact-image registry uses three private channels with separate responsibilities:
