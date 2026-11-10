@@ -299,11 +299,12 @@ async function handleModerationReview(interaction) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     try {
         const forum = submissionForum(interaction.channel);
+        const message = interaction.targetMessage;
         const target = reviewingSubmission
-            ? readSubmission(interaction.targetMessage, {
+            ? readSubmission(message, {
                 verifiedWebhookIds: verifiedSubmissionWebhookIds
             })
-            : await resolveBanfeedCase(interaction.targetMessage, banfeedWebhookId, client.user.id);
+            : await resolveBanfeedCase(message, banfeedWebhookId, client.user.id);
         if (!target) throw new Error(reviewingSubmission
             ? 'Select the original image message from a configured submission webhook.'
             : 'Select a timeout post from the configured banfeed webhook.');
@@ -316,7 +317,7 @@ async function handleModerationReview(interaction) {
         const playerSummary = `${identity}\nUnity ID\n\`\`\`\n${playerId}\n\`\`\``;
         if (reviewingSubmission && !target.verified) {
             await interaction.editReply({ ...options, content: `${playerSummary}\n` +
-                'The game client supplied this identity. Verify the player independently before using /ban-permanent.' });
+                '**Sender unverified.** The Unity ID is copied from the post. Before banning, use separate evidence that this account sent the board.' });
             return;
         }
         const moderationClient = new UnityModerationClient({
@@ -368,7 +369,7 @@ async function handleModerationReview(interaction) {
         await interaction.editReply({ ...options, content: 'Applying ban adjustment…', components: [] });
         const { commandName } = action;
         const reason = reviewingSubmission
-            ? `Submission moderation in #${forum.name}, message ${interaction.targetMessage.id}`
+            ? `Submission moderation in #${forum.name}, message ${message.id}`
             : `Banfeed ${action.label.toLowerCase()} from case ${caseId}`;
         const result = await applyModerationWrite(moderationClient, {
             commandName, playerId, days: 30, reason, fromReview: true
@@ -382,7 +383,7 @@ async function handleModerationReview(interaction) {
         });
         let warning = result.analyticsWarning ? '\n⚠️ Analytics audit failed.' : '';
         try {
-            await sendDurableModerationAudit(`${audit}\n${interaction.targetMessage.url}`);
+            await sendDurableModerationAudit(`${audit}\n${message.url}`);
         } catch {
             warning += '\n⚠️ The Discord audit could not be posted.';
         }
@@ -663,13 +664,15 @@ function setTargetCommand(name, emoji) {
                 .setRequired(true));
 }
 
-function addModerationTarget(command) {
+function addModerationTarget(command, required = true) {
     return command.addStringOption(option =>
         option.setName('player-id')
-            .setDescription('Long Unity Player ID from the submission, #banfeed, or #blocked-boards')
+            .setDescription(required
+                ? 'Long Unity Player ID from the submission, #banfeed, or #blocked-boards'
+                : 'Long Unity Player ID. Omit to use the original post in this submission thread')
             .setMinLength(20)
             .setMaxLength(128)
-            .setRequired(true));
+            .setRequired(required));
 }
 
 function addModerationReason(command) {
@@ -686,17 +689,19 @@ const moderationCommands = [
             .setName('ban-status')
             .setDescription('Show a player’s current Doodle Board ban state (Owner only)')
     ),
-    addModerationReason(
-        addModerationTarget(
+    addModerationTarget(
+        addModerationReason(
             new SlashCommandBuilder()
                 .setName('ban-until')
                 .setDescription('Set a temporary Doodle Board ban expiry (Owner only)')
-        ).addStringOption(option =>
-            option.setName('date')
-                .setDescription('YYYY-MM-DD at midnight America/New_York')
-                .setMinLength(10)
-                .setMaxLength(10)
-                .setRequired(true))
+                .addStringOption(option =>
+                    option.setName('date')
+                        .setDescription('YYYY-MM-DD at midnight America/New_York')
+                        .setMinLength(10)
+                        .setMaxLength(10)
+                        .setRequired(true))
+        ),
+        false
     ),
     addModerationReason(
         addModerationTarget(
@@ -714,11 +719,11 @@ const moderationCommands = [
             .setName('ban-clear-temporary')
             .setDescription('Clear only a temporary Doodle Board ban (Owner only)')
     )),
-    addModerationReason(addModerationTarget(
+    addModerationTarget(addModerationReason(
         new SlashCommandBuilder()
             .setName('ban-permanent')
             .setDescription('Set a permanent Doodle Board ban (Owner only)')
-    )),
+    ), false),
     addModerationReason(addModerationTarget(
         new SlashCommandBuilder()
             .setName('ban-remove-permanent')
@@ -1442,7 +1447,22 @@ client.on('interactionCreate', async interaction => {
                 secret: process.env.UGS_CLI_SERVICE_SECRET_KEY,
                 onStage: logModerationStage
             });
-            const playerId = interaction.options.getString('player-id', true).trim();
+            let playerId = interaction.options.getString('player-id')?.trim();
+            let submissionMessage;
+            if (playerId === undefined) {
+                const acceptsThreadTarget = commandName === 'ban-permanent' || commandName === 'ban-until';
+                if (!acceptsThreadTarget || !submissionForum(interaction.channel)) {
+                    throw new Error('Enter a player-id or run this ban command inside a submission thread.');
+                }
+                submissionMessage = await interaction.channel.fetchStarterMessage();
+                const submission = submissionMessage && readSubmission(submissionMessage, {
+                    verifiedWebhookIds: verifiedSubmissionWebhookIds
+                });
+                if (!submission || !/^[A-Za-z0-9]{28}$/.test(submission.playerId)) {
+                    throw new Error('No usable Unity Player ID was found on the original submission. Enter a player-id explicitly.');
+                }
+                playerId = submission.playerId;
+            }
 
             if (commandName === 'ban-status') {
                 logModerationStage('status-read-start');
@@ -1484,7 +1504,7 @@ client.on('interactionCreate', async interaction => {
             });
             const [deliveryOutcome, auditOutcome] = await Promise.allSettled([
                 sendModerationResult(interaction, resultContent, logModerationStage),
-                sendDurableModerationAudit(auditContent, logModerationStage)
+                sendDurableModerationAudit(submissionMessage ? `${auditContent}\n${submissionMessage.url}` : auditContent, logModerationStage)
             ]);
             if (auditOutcome.status === 'rejected') {
                 console.error('Verified moderation write could not be recorded in #banfeed:', auditOutcome.reason);
