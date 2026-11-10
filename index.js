@@ -276,7 +276,7 @@ async function applyModerationWrite(moderationClient, options) {
 
 async function handleModerationReview(interaction) {
     const options = { allowedMentions: { parse: [] } };
-    const reviewingSubmission = interaction.commandName !== REVIEW_BAN;
+    const reviewingSubmission = interaction.commandName === REVIEW_SUBMISSION;
     const isAuthorized = action => {
         const forum = reviewingSubmission ? submissionForum(action.channel) : null;
         if (reviewingSubmission ? !forum : action.channelId !== MODERATION_CHANNEL_ID) return false;
@@ -299,11 +299,9 @@ async function handleModerationReview(interaction) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     try {
         const forum = submissionForum(interaction.channel);
-        const message = interaction.isChatInputCommand()
-            ? await interaction.channel.fetchStarterMessage()
-            : interaction.targetMessage;
+        const message = interaction.targetMessage;
         const target = reviewingSubmission
-            ? message && readSubmission(message, {
+            ? readSubmission(message, {
                 verifiedWebhookIds: verifiedSubmissionWebhookIds
             })
             : await resolveBanfeedCase(message, banfeedWebhookId, client.user.id);
@@ -788,7 +786,6 @@ const doodleBoardCommands = [
     ...moderationCommands,
     new ContextMenuCommandBuilder().setName(REVIEW_BAN).setType(ApplicationCommandType.Message),
     new ContextMenuCommandBuilder().setName(REVIEW_SUBMISSION).setType(ApplicationCommandType.Message),
-    new SlashCommandBuilder().setName('review-submission').setDescription('Privately review the submission in this forum thread'),
 ];
 
 const doodleBoardDevsCommands = [
@@ -1291,8 +1288,7 @@ client.on('messageReactionAdd', async (reaction, user) => {
 
 // Slash command handler
 client.on('interactionCreate', async interaction => {
-    if ((interaction.isMessageContextMenuCommand() && [REVIEW_BAN, REVIEW_SUBMISSION].includes(interaction.commandName)) ||
-        (interaction.isChatInputCommand() && interaction.commandName === 'review-submission')) {
+    if (interaction.isMessageContextMenuCommand() && [REVIEW_BAN, REVIEW_SUBMISSION].includes(interaction.commandName)) {
         await handleModerationReview(interaction).catch(() => {
             console.error(`Could not deliver moderation review interaction ${interaction.id}.`);
         });

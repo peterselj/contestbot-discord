@@ -11,7 +11,6 @@ const DOODLE_BOARD_COMMAND_NAMES = new Set([
     'known-bad-add',
     'known-bad-list',
     'known-bad-revoke',
-    'review-submission',
     'ban-status',
     'ban-until',
     'ban-extend',
