@@ -1,5 +1,17 @@
 # Contest Bot
 
+> **Deprecated for future development:** Contest Bot is being consolidated into
+> [Doodle Board](https://github.com/mrjoelkemp/whiteboard) under
+> `services/discord-bot/`. Follow
+> [Doodle Board PR #627](https://github.com/mrjoelkemp/whiteboard/pull/627) for the
+> history-preserving import and repository integration. Direct future bot changes
+> to that repository; this standalone repository is retained for historical reference.
+>
+> The import and Render deployment cutover are separate. This notice does not
+> change the running bot, Discord application, or Render source connection. Until
+> cutover is verified, the deployment instructions below describe the original
+> repository setup; do not assume merging the import automatically moves deployment.
+
 A Discord bot that cross-posts approved content from source channels to target channels, driven by emoji reactions. It supports multiple independent **routes** — each route maps an approval emoji + source channels to a target channel.
 
 ## Routes
