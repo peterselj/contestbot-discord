@@ -33,16 +33,16 @@ The bot also enforces these exact server IDs at runtime.
 - `/status` - Show bot status and configuration (one row per route, plus health)
 - `/cleanup-old-threads` - Delete threads older than N days in #raw-submissions (admin only; supports `dry_run` and `days_old` options)
 
-Owner-only Doodle Board moderation commands can be used only in `#banfeed`, `#blocked-boards`, `#raw-submissions`, `#raw-picasso`, and `#s2j`. Every command requires the **long Unity Player ID** shown in the trusted submission or banfeed message, never the Oculus username. A player does not need prior report history or an existing `oculusId`; ContestBot writes the requested ban key and verifies it by reading it back:
+Owner-only Doodle Board moderation commands can be used only in `#banfeed`, `#blocked-boards`, `#raw-submissions`, `#raw-picasso`, and `#s2j`. Commands target the **long Unity Player ID**. `/ban-until` and `/ban-permanent` can take it from a submission thread's original post. A player can receive a ban without prior report history or an existing `oculusId`. ContestBot writes the requested ban key and verifies it by reading it back.
 
 - `/ban-status player-id:<id>` - Read `oculusId`, `tempBanUntilV2`, and `permaBan`
-- `/ban-until player-id:<id> date:YYYY-MM-DD reason:<text>` - Set the temporary expiry at midnight `America/New_York`
+- `/ban-until date:YYYY-MM-DD reason:<text> [player-id:<id>]` - Set the temporary expiry at midnight `America/New_York`
 - `/ban-extend player-id:<id> days:<N> reason:<text>` - Extend the current temporary expiry by a positive number of days
 - `/ban-clear-temporary player-id:<id> reason:<text>` - Clear only the temporary ban
-- `/ban-permanent player-id:<id> reason:<text>` - Set the permanent ban
+- `/ban-permanent reason:<text> [player-id:<id>]` - Set the permanent ban
 - `/ban-remove-permanent player-id:<id> reason:<text>` - Remove only the permanent ban
 
-Moderation reads and writes use Protected Player Data through Unity Cloud Save Admin REST. The Default `oculusId` is a lookup label only; Default ban values never become authority. Existing slash names and arguments are unchanged. Writes use existing-item write locks, verify Protected, then conditionally mirror the affected ban key to Default for supported older clients and verify that mirror before reporting success. A conflict or uncertain/partial result asks the operator to inspect `/ban-status` before retrying; the bot never rolls back newer Protected data. The invoking moderator receives a private ephemeral result, and every verified write also creates a durable audit message in private `#banfeed`. ContestBot submits `moderationBanAdjusted` best-effort; an Analytics failure is shown as a warning and does not undo the verified Cloud Save result.
+Moderation reads and writes use Protected Player Data through Unity Cloud Save Admin REST. The Default `oculusId` is a lookup label only; Default ban values never become authority. Writes use existing-item write locks, verify Protected, then conditionally mirror the affected ban key to Default for supported older clients and verify that mirror before reporting success. A conflict or uncertain/partial result asks the operator to inspect `/ban-status` before retrying; the bot never rolls back newer Protected data. The invoking moderator receives a private ephemeral result, and every verified write also creates a durable audit message in private `#banfeed`. ContestBot submits `moderationBanAdjusted` best-effort; an Analytics failure is shown as a warning and does not undo the verified Cloud Save result.
 
 In `#banfeed`, open a timeout post's message menu and choose **Apps → Review ban**. The private review shows the expiry recorded on the post and a copyable Unity ID. Choose **🚫 Extend by 30 days** or **💣 Permanently ban**, then confirm. ContestBot checks live state after confirmation. The extension follows `/ban-extend` and adds 30 days to the later of now and the existing temporary expiry. A review expires after 60 seconds at each step.
 
@@ -52,7 +52,9 @@ Set `DISCORD_BANFEED_WEBHOOK_ID` to Spidey's trusted banfeed webhook ID to enabl
 
 In `#raw-submissions`, `#raw-picasso`, and `#s2j`, use each forum's existing approval emoji and look for ContestBot's ✅ when the public post succeeds. Updated Unity clients send the player name, Oculus ID, and Unity ID code block in the original post alongside the artwork.
 
-**Apps → Review submission** shows the submitting identity and copyable Unity ID to moderation owners. Current submissions come from webhooks embedded in the game client, so verify the player independently before acting on the displayed ID. The permanent-ban button is available only for webhook IDs listed in `DISCORD_VERIFIED_SUBMISSION_WEBHOOK_IDS` (comma-separated). Reserve that setting for server-only webhooks that authenticate the sender and bind the artwork and Unity ID to that account in the bot's `UNITY_ENVIRONMENT`. The existing game-client webhook IDs always receive copy-only review.
+Run `/review-submission` in an open submission thread, or choose **Apps → Review submission** on its starter message, to see a copyable Unity ID in a private reply. The reply labels the sender unverified when the ID comes from the submission text. Use separate evidence linking the account to the upload before banning. The permanent-ban button is available only for webhook IDs listed in `DISCORD_VERIFIED_SUBMISSION_WEBHOOK_IDS` (comma-separated). Reserve that setting for server-only webhooks that authenticate the sender and bind the artwork and Unity ID to that account in the bot's `UNITY_ENVIRONMENT`. The existing game-client webhook IDs always receive copy-only review.
+
+In a submission thread, `/ban-permanent` and `/ban-until` use the original post's Unity ID when you omit `player-id`. This uses the thread starter regardless of which message you are replying to. The ban audit links to the source post. Supply `player-id` explicitly outside those threads or to override the target.
 
 ### Gallery upload safety
 
