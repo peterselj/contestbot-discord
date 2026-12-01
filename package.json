@@ -15,7 +15,7 @@
     "cross-posting"
   ],
   "author": "secret.password",
-  "license": "ISC",
+  "license": "UNLICENSED",
   "description": "Discord bot for cross-posting approved content from raw submissions to monthly contest forums",
   "dependencies": {
     "discord.js": "^14.21.0",
@@ -24,5 +24,6 @@
   },
   "engines": {
     "node": "22.x"
-  }
+  },
+  "private": true
 }

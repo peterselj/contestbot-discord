@@ -1,5 +1,9 @@
 # Contest Bot
 
+> **Archived — this project moved.** Contest Bot now lives in Doodle Board's repository at `services/discord-bot/` and runs there. This repository is a read-only record of its standalone history (Aug–Nov 2026).
+>
+> **License:** proprietary, all rights reserved. The code is published for reference only and is not licensed for reuse. An MIT license file in earlier commits was added by mistake and has been withdrawn.
+
 A Discord bot that cross-posts approved content from source channels to target channels, driven by emoji reactions. It supports multiple independent **routes** — each route maps an approval emoji + source channels to a target channel.
 
 ## Routes
